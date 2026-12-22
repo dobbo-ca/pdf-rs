@@ -312,7 +312,8 @@ impl Wrapper<'_> {
         if !self.line.is_empty() {
             self.lines.push(std::mem::take(&mut self.line));
         }
-        self.lines.push(std::mem::replace(&mut self.word, r.to_string()));
+        self.lines
+            .push(std::mem::replace(&mut self.word, r.to_string()));
         self.space.clear();
         Ok(())
     }
