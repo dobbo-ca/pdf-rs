@@ -25,7 +25,7 @@ pdf-go packages in scope:
 | `pkg/pdfcpu/types` | 3,852 | about 2,700 | object model |
 | `pkg/pdfcpu/validate` | 27,758 | about 30,000 with the api layer; about 27,000 of the package itself | relaxed-mode validation |
 | `pkg/filter` + `internal/filter/lzw` | 1,561 + 510 | about 1,300 decode, plus Flate encode | stream filters |
-| `pkg/pdfcpu/font` | 1,886 | about 40 (`Name`, `ErrCorruptFontDict`) | used by optimize and validate |
+| `pkg/pdfcpu/font` | 1,886 | about 600 (`Name`, `ErrCorruptFontDict`, the Type 0 embedding path and `UpdateUserfonts`) | used by optimize and validate; embedding Roboto for form fill |
 | `pkg/font` | — | `install.go`, `metrics.go`, `repository.go` | TTF parse, install, subsetting and metrics of the embedded Roboto and the core-font widths; user fonts are not ported |
 | small support packages | — | about 400 | `fault`, `scan`, `safemath`, `internal/contextutil`, `internal/streamlimit`, `pkg/log` (as no-op guards) |
 
@@ -365,7 +365,7 @@ pdf-rs does not port any of the following.
 - `pkg/cli` and `cmd/`
 - `pkg/pdfcpu/sign` and `pkcs7`; certificates (certificate*.go)
 - `pkg/pdfcpu/primitives`, `create`, `draw`, `color`, `format`, `matrix`, and of `pkg/pdfcpu/form` all but the form export and the button fill (export.go, fill.go without text, choice and images, the helpers of form.go that they use; with `primitives/date.go`, `FieldFlags` and `CalcCheckBoxASNames`, which they need, in `src/form`; and the line-metric helpers `formatFontSize`, `fontLineMetrics`, `fontSizeForLineHeight` and `alignedFieldTextX` of `primitives/font.go`, in `src/form/layout.rs`)
-- `pkg/pdfcpu/font`, except `Name` and `ErrCorruptFontDict`
+- `pkg/pdfcpu/font`, except `Name`, `ErrCorruptFontDict`, the Type 0 embedding path with `UpdateUserfonts` and the font facts of form fill (`src/font/dict.rs`, `cmap.rs`)
 - `pkg/font`, except the parse, install, subset and metrics path (`install.go`, `metrics.go`, `repository.go`) for the embedded Roboto
 - `internal/corefont`, except the standard font metrics tables and `CoreFontCharWidth` (`src/write/corefont*.rs`); `internal/netutil`, `internal/inputlimit`, `internal/fileutil`
 - `pkg/samples`, `pkg/testdata`

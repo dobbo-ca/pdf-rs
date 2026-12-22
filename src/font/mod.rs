@@ -13,8 +13,10 @@
 //! Not ported: sanitising the PostScript name (the name of Roboto is fixed and a test pins it),
 //! gob, directories, collections and `cloneTTFLight`.
 //!
+//! [`dict`] makes and updates the Type 0 font objects of a document.
+//!
 //! The module is public only for the parity oracle, which calls [`roboto`], [`subset`] and the
-//! functions of [`repository`](mod@repository).
+//! functions of [`repository`](mod@repository) and [`dict`].
 
 use crate::error::Error;
 use crate::write::check;
@@ -40,6 +42,8 @@ macro_rules! fail {
     };
 }
 
+mod cmap;
+pub mod dict;
 mod metrics;
 pub mod repository;
 mod subset;

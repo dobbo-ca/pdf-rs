@@ -107,6 +107,12 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
   for every glyph.
 - A parse error has the class `Corrupt`, ending in `invalid font data` where Go wraps
   `ErrInvalidFontData`.
+- Only Type 0 fonts without a script are built. There is no TrueType, core or CJK font
+  dictionary, and no rebuild of an existing Type 0 dictionary.
+- Go marks every error of inspecting a font dictionary in `UpdateUserfonts` as
+  `ErrCorruptFontDict`; here a failed dereference keeps only its own class.
+- Where two CJK scripts share an encoding, `script_for_encoding` takes the first of its table
+  (Go's answer is random).
 
 ## Known gaps
 

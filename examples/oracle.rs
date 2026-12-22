@@ -14,8 +14,9 @@
 //! kind `err`, holding `Error::class()`. Raw bytes are written as `hs()`.
 //!
 //! WP 27 adds `images`, `validate`, `rvo`, `formexport`, `formfill`, `propsadd`, `props`, `write` and `writeopt`, and the
-//! input-independent `build` op (`_build.g.txt`), and `fontinstall`, `fontsubset` and `fontmetrics`
-//! (`_font.g.txt`) are three more input-independent ops. The write and the properties use
+//! input-independent `build` op (`_build.g.txt`), and `fontinstall`, `fontsubset`, `fontmetrics`
+//! and `fontembed` (`_font.g.txt`) are four more input-independent ops. The write and the
+//! properties use
 //! `WriteEnv::parity()`, which the Go oracle's hooks match.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
@@ -1429,7 +1430,81 @@ fn font_install(out: &Path) -> Result<(), String> {
         Ok(dump) => put(out, NAME, "g", "fontmetrics", "out", &dump)?,
         Err(e) => put_err(out, NAME, "g", "fontmetrics", &e)?,
     }
+    match font_embed() {
+        Ok(dump) => put(out, NAME, "g", "fontembed", "out", &dump)?,
+        Err(e) => put_err(out, NAME, "g", "fontembed", &e)?,
+    }
     flush(out, NAME, "g")
+}
+
+/// Makes a Type 0 Roboto font in a blank document, fills it with text and updates it twice (the
+/// second time the used glyphs of the first come from the ToUnicode CMap), dumping every object
+/// after each step. The parity random source gives the prefix that the Go side writes.
+fn font_embed() -> Result<Vec<u8>, Error> {
+    use pdf::font::dict::{type0_font_dict, update_userfonts};
+    use pdf::form::layout::prep_bytes;
+
+    const NAME: &str = "Roboto-Regular";
+    let go = AtomicBool::new(false);
+    let mut x = pdf::api::create_xref_table_with_root_dict(&Limits::default())?;
+    let random = WriteEnv::parity().random;
+    let font = type0_font_dict(&mut x, NAME, random, &go)?;
+    let mut b = Vec::new();
+    dump_objects(&mut b, &x, "created");
+    let fonts = BTreeMap::from([(NAME.to_string(), font)]);
+    let rounds: [&[&str]; 2] = [
+        &[
+            "Hello World",
+            "Sch\u{f6}ne Gr\u{fc}\u{df}e \u{2013} \u{20ac} 5",
+        ],
+        &["\u{c0}\u{c9}\u{f1}\u{11e} abc"],
+    ];
+    for (i, texts) in rounds.iter().enumerate() {
+        x.used_gids.remove(NAME.as_bytes());
+        for s in *texts {
+            let out = prep_bytes(&mut x, s.as_bytes(), NAME, true, false, false, &go)?;
+            let _ = writeln!(b, "prep .{}", hx(&out));
+        }
+        update_userfonts(&mut x, &fonts, &go)?;
+        dump_objects(&mut b, &x, &format!("update {}", i + 1));
+    }
+    Ok(b)
+}
+
+/// Every object in use: its PDF string, and for a stream the length and hash of its raw bytes
+/// and its content in hex, or for a font file its hash and table directory.
+fn dump_objects(b: &mut Vec<u8>, x: &XRefTable, step: &str) {
+    let _ = writeln!(b, "step {step}");
+    for (nr, e) in &x.table {
+        let Some(EntryObject::Obj(o)) = &e.object else {
+            continue;
+        };
+        if e.free {
+            continue;
+        }
+        let _ = write!(b, "obj {nr} ");
+        let Object::Stream(sd) = o else {
+            b.extend_from_slice(&o.pdf_string());
+            b.push(b'\n');
+            continue;
+        };
+        b.extend_from_slice(&sd.dict.pdf_string());
+        b.push(b'\n');
+        let _ = writeln!(b, "raw {}", hs_opt(&sd.raw));
+        let bb = sd.content.as_deref().unwrap_or_default();
+        if !bb.starts_with(&[0, 1, 0, 0]) {
+            let _ = writeln!(b, "content {}", hx(bb));
+            continue;
+        }
+        let _ = writeln!(b, "file {}", hs(bb));
+        let count = u16::from_be_bytes([bb[4], bb[5]]);
+        for t in bb[12..].chunks_exact(16).take(usize::from(count)) {
+            let tag = String::from_utf8_lossy(&t[..4]);
+            let checksum = u32::from_be_bytes([t[4], t[5], t[6], t[7]]);
+            let len = u32::from_be_bytes([t[12], t[13], t[14], t[15]]);
+            let _ = writeln!(b, "table {tag} {checksum:08x} {len}");
+        }
+    }
 }
 
 /// The core and Roboto metrics, the word wrapping and `PrepBytes` on fixed strings, and the

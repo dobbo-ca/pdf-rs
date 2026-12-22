@@ -207,6 +207,11 @@ Ported files (each work package adds its files here; the Go paths are relative t
                                   metrics_error_handling_test.go
     src/font/repository.rs        pkg/font/repository.go, metrics.go (unit conversions, IsCoreFont),
                                   repository_test.go
+    src/font/dict.rs              pkg/pdfcpu/font/fontDict.go (Type 0 font dictionaries,
+                                  UpdateUserfonts and their helpers), fontDict_test.go,
+                                  font_error_handling_test.go
+    src/font/cmap.rs              pkg/pdfcpu/font/fontDict.go (bf, toUnicodeCMap and
+                                  usedGIDsFromCMap), fontDict_test.go
     src/form/layout.rs            pkg/pdfcpu/model/text.go (DecodeUTF8ToByte, PrepBytes and
                                   WordWrapFloat with their helpers), types/string.go (Reverse),
                                   primitives/font.go (formatFontSize, fontLineMetrics,
@@ -214,10 +219,10 @@ Ported files (each work package adds its files here; the Go paths are relative t
                                   text_cjk_test.go
     examples/oracle.rs            the parity operations of tests/parity/go/oracle (read, pages,
                                   streams, budget, encode, images, validate, rvo, formexport, formfill, propsadd, props,
-                                  write, writeopt, build, fontinstall, fontsubset, fontmetrics: pkg/api/api.go ReadContext,
+                                  write, writeopt, build, fontinstall, fontsubset, fontmetrics, fontembed: pkg/api/api.go ReadContext,
                                   Validate, ReadValidateAndOptimize, Properties, WriteContext,
                                   model/xreftable.go PageDict, DecodeStream, NewStreamDictForBuf,
-                                  pkg/pdfcpu/createContext.go, pkg/font/repository.go)
+                                  pkg/pdfcpu/createContext.go, pkg/font/repository.go, pkg/pdfcpu/font/fontDict.go)
     examples/bench.rs             the benchmark classes of tests/parity/go/oracle/bench.go (the
                                   same pkg/api and pkg/pdfcpu calls as examples/oracle.rs)
     src/fuzz_api.rs               (new code; the entry point that tests/fuzz calls)
