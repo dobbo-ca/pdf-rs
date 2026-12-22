@@ -495,7 +495,7 @@ fn locate_apn_states() {
     assert!(got.find(b"On").is_some() && got.find(b"Off").is_some());
     assert!(locate_apn(&mut x, &Dict::default()).is_err());
 
-    let stream = Object::Stream(Box::new(StreamDict::default()));
+    let stream = Object::Stream(Box::default());
     let d = dict(&[("AP", Object::Dict(dict(&[("N", stream)])))]);
     assert!(locate_apn(&mut x, &d).unwrap().is_none());
 }
@@ -505,7 +505,7 @@ fn locate_apn_states() {
 #[test]
 fn radio_single_appearance_stream() {
     let mut x = table(&[10], &[&[10]]);
-    let stream = Object::Stream(Box::new(StreamDict::default()));
+    let stream = Object::Stream(Box::default());
     let kid = dict(&[("AP", Object::Dict(dict(&[("N", stream)])))]);
     let group = dict(&[
         ("Kids", Object::Array(vec![Object::Dict(kid)])),
