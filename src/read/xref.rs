@@ -431,6 +431,12 @@ fn parse_trailer_id(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 pub fn parse_trailer(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
     if let Some(ind_ref) = d.indirect_ref_entry(b"Encrypt") {
         x.encrypt = Some(ind_ref);
+    } else if x.encrypt.is_none() && d.find(b"Encrypt").is_some_and(|o| !o.is_null()) {
+        // pdf-go ignores it, so the file reads as if it is not encrypted and a write keeps the
+        // ciphertext without `/Encrypt`.
+        return Err(Error::UnsupportedEncryption(
+            "the /Encrypt entry of the trailer is not an indirect reference".to_string(),
+        ));
     }
 
     if x.size.is_none() {
@@ -994,6 +1000,19 @@ mod tests {
         // One empty line is skipped, a second one is returned.
         assert_eq!(scan_line(&mut s).unwrap(), b"");
         assert_eq!(scan_line(&mut s).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn parse_trailer_refuses_a_direct_encrypt_entry() {
+        let mut x = table();
+        let d = dict(&[("Encrypt", Object::Dict(Dict::default()))]);
+        let err = parse_trailer(&mut x, &d).unwrap_err();
+        assert_eq!(err.class(), "encryption/unsupported");
+
+        // A null entry is no entry.
+        let d = dict(&[("Encrypt", Object::Null)]);
+        let err = parse_trailer(&mut x, &d).unwrap_err();
+        assert!(err.to_string().contains("missing trailer Size"), "{err}");
     }
 
     // Port of TestParseTrailerClassifiesMissingEntries.
