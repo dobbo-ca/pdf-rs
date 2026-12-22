@@ -8,8 +8,8 @@
 
 use super::field::{Cx, parse_choice_options};
 use super::fill::{
-    FieldType, calc_check_box_as_names, fill_check_box, fill_radio_button_group, fill_radio_buttons,
-    update_list_box_values,
+    FieldType, calc_check_box_as_names, fill_check_box, fill_radio_button_group,
+    fill_radio_buttons, update_list_box_values,
 };
 use super::tests::{ap, dict, put, r, refs, table, widget};
 use super::*;

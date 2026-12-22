@@ -88,8 +88,8 @@ fn render_list(
     let top = w.height + descent - w.border_width;
     for (i, opt) in opts.iter().enumerate() {
         cx.check()?;
-        let (s, at) = line(x, cx, w, f, opt)
-            .map_err(|e| e.context(format!("list box option {}", i + 1)))?;
+        let (s, at) =
+            line(x, cx, w, f, opt).map_err(|e| e.context(format!("list box option {}", i + 1)))?;
         put(&mut buf, "BT ");
         if i == 0 {
             set_font(&mut buf, f);
