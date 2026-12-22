@@ -23,11 +23,11 @@ use crate::object::{Dict, Object, Ref};
 use crate::validate::form::FormFieldVisit;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn r(num: i64) -> Ref {
+pub(super) fn r(num: i64) -> Ref {
     Ref { num, generation: 0 }
 }
 
-fn dict(entries: &[(&str, Object)]) -> Dict {
+pub(super) fn dict(entries: &[(&str, Object)]) -> Dict {
     let mut d = Dict::default();
     for (k, v) in entries {
         d.set(k.as_bytes(), v.clone());
@@ -35,24 +35,24 @@ fn dict(entries: &[(&str, Object)]) -> Dict {
     d
 }
 
-fn refs(nums: &[i64]) -> Object {
+pub(super) fn refs(nums: &[i64]) -> Object {
     Object::Array(nums.iter().map(|n| Object::Ref(r(*n))).collect())
 }
 
 /// An appearance dictionary with the normal appearance states `states`.
-fn ap(states: &[&str]) -> Object {
+pub(super) fn ap(states: &[&str]) -> Object {
     let n: Vec<(&str, Object)> = states.iter().map(|s| (*s, Object::Integer(0))).collect();
     Object::Dict(dict(&[("N", Object::Dict(dict(&n)))]))
 }
 
-fn put(x: &mut XRefTable, num: i64, d: Dict) {
+pub(super) fn put(x: &mut XRefTable, num: i64, d: Dict) {
     x.table.insert(num, Entry::gen0(Object::Dict(d)));
 }
 
 /// A table with a form of the fields `fields` and one page (object 1, kid of the root, object 2)
 /// per entry of `pages`, each the widgets that it shows (objects 2, 3, ... are the pages).
 /// The other objects are added by the caller.
-fn table(fields: &[i64], pages: &[&[i64]]) -> XRefTable {
+pub(super) fn table(fields: &[i64], pages: &[&[i64]]) -> XRefTable {
     let mut x = XRefTable::new(Config::default());
     x.root_dict = Some(dict(&[("Pages", Object::Ref(r(1)))]));
     x.form = Some(dict(&[("Fields", refs(fields))]));
@@ -82,7 +82,7 @@ fn export(x: &mut XRefTable) -> Result<(FormGroup, bool), Error> {
     export_form(x, "dir/doc.pdf", &WriteEnv::parity(), &cancel)
 }
 
-fn widget(ft: &str, name: &str, extra: &[(&str, Object)]) -> Dict {
+pub(super) fn widget(ft: &str, name: &str, extra: &[(&str, Object)]) -> Dict {
     let mut d = dict(&[
         ("Type", Object::name("Annot")),
         ("Subtype", Object::name("Widget")),

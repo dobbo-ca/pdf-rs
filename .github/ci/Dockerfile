@@ -74,9 +74,9 @@ RUN /out/oracle /inputs /go-out && du -sh /go-out && ls /go-out | wc -l
 # process, so a second run walks the maps in other orders. Any difference is a map loop that the
 # determinism patch misses.
 RUN /out/oracle /inputs /go-out-2 && sh tests/parity/diff.sh /go-out /go-out-2 && rm -rf /go-out-2
-# The subset the aarch64 oracle runs (stage parity-arm64): every 16th input and its
-# `.limits` sidecar. Go runs it again, so the two trees have the same names.
-RUN mkdir /sub && ls /inputs | grep -v '\.limits$' | awk 'NR % 16 == 0' | while IFS= read -r f; do cp "/inputs/$f" /sub/; if [ -f "/inputs/$f.limits" ]; then cp "/inputs/$f.limits" /sub/; fi; done \
+# The subset the aarch64 oracle runs (stage parity-arm64): every 16th input and its `.limits`
+# and `.fill` sidecars. Go runs it again, so the two trees have the same names.
+RUN mkdir /sub && ls /inputs | grep -Ev '\.(limits|fill)$' | awk 'NR % 16 == 0' | while IFS= read -r f; do cp "/inputs/$f" /sub/; for s in limits fill; do if [ -f "/inputs/$f.$s" ]; then cp "/inputs/$f.$s" /sub/; fi; done; done \
     && /out/oracle /sub /go-sub && ls /sub | wc -l && ls /go-sub | wc -l
 
 # The Go trees are bind mounts from go-run, not COPY, so a commit does not copy them again after
