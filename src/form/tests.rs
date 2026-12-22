@@ -19,7 +19,7 @@ use crate::env::WriteEnv;
 use crate::error::{Error, Sentinel};
 use crate::model::XRefTable;
 use crate::model::xref::Entry;
-use crate::object::{Dict, Object, Ref, StreamDict};
+use crate::object::{Dict, Object, Ref};
 use crate::validate::form::FormFieldVisit;
 use std::sync::atomic::{AtomicBool, Ordering};
 
