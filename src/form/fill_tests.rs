@@ -621,7 +621,7 @@ fn dropped_rights_are_not_written() {
         api::validate_context(&mut ctx, &cancel).unwrap();
 
         let out = api::write_context(&mut ctx, &WriteEnv::parity(), &cancel).unwrap();
-        let back = api::read_validate_and_optimize(&out, &cfg, &cancel).unwrap();
+        let mut back = api::read_validate_and_optimize(&out, &cfg, &cancel).unwrap();
         let has_perms = back.xref.catalog().unwrap().find(b"Perms").is_some();
         let has_xfa = back.xref.form.as_ref().unwrap().find(b"XFA").is_some();
         assert_eq!(has_perms, !drop_rights);
