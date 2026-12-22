@@ -1,5 +1,5 @@
 // The operations of the second half of the parity harness (docs/design.md section 12, WP 27):
-// images, validate, rvo, formexport, propsadd, props, write, writeopt, and the input-independent build op.
+// images, validate, rvo, formexport, formfill, propsadd, props, write, writeopt, and the input-independent build op.
 // examples/oracle.rs has the same operations, file names and formats.
 package main
 
@@ -77,6 +77,13 @@ func moreOps(out, name string, data []byte, c cfg) {
 		}
 		return dumpFormExport(ctx)
 	})
+	if formFillSide != nil {
+		result(out, name, c.name, "formfill", "dump", func() ([]byte, error) {
+			conf := newConf(c.lim)
+			conf.Cmd = model.FILLFORMFIELDS
+			return opFormFill(data, conf, formFillSide)
+		})
+	}
 	result(out, name, c.name, "propsadd", "dump", func() ([]byte, error) {
 		conf := newConf(c.lim)
 		conf.Cmd = model.ADDPROPERTIES
@@ -160,6 +167,238 @@ func dumpFormExport(ctx *model.Context) ([]byte, error) {
 	for _, t := range f.ListBoxes {
 		fmt.Fprintf(&b, "list %s %s %s %s %t %s %s %s %t\n", pages(t.Pages), h(t.ID), h(t.Name), h(t.AltName), t.Multi, list(t.Options), list(t.Defaults), list(t.Values), t.Locked)
 	}
+	return b.Bytes(), nil
+}
+
+// formFillSide is the `.fill` sidecar of the input that run is on, nil if it has none.
+var formFillSide []byte
+
+// The most fields and the deepest field tree that the formfill dump follows
+// (examples/oracle.rs has the same constants).
+const (
+	maxDumpFields = 4096
+	maxDumpDepth  = 32
+)
+
+// opFormFill is the sequence of a caller on the form of the input, with the sidecar of the input
+// (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`) and `radio` (the
+// option) are used): the form is read with FILLFORMFIELDS and exported, the values of its check
+// boxes and radio button groups are set from the sidecar by field name (the other kinds are
+// dropped: the Rust fill does not fill them yet), then RemoveSignature, the removal of Perms and
+// XFA with the form as the direct AcroForm, FillForm, ValidateContext and WriteContext, and the
+// dump is of a read of the output. `refused` is a document without fields.
+func opFormFill(data []byte, conf *model.Configuration, side []byte) ([]byte, error) {
+	ctx, err := rvo(data, conf)
+	if err != nil {
+		return nil, err
+	}
+	fg, ok, err := form.ExportForm(context.Background(), ctx.XRefTable, "")
+	if err != nil {
+		return nil, err
+	}
+	if !ok || len(fg.Forms) == 0 {
+		return []byte("refused\n"), nil
+	}
+	f := fg.Forms[0]
+	f.TextFields, f.DateFields, f.ComboBoxes, f.ListBoxes = nil, nil, nil, nil
+	for _, line := range strings.Split(string(side), "\n") {
+		p := strings.SplitN(line, "\t", 3)
+		if len(p) != 3 {
+			continue
+		}
+		switch p[0] {
+		case "checkbox":
+			for _, cb := range f.CheckBoxes {
+				if cb.Name == p[1] {
+					cb.Value = p[2] == "true"
+				}
+			}
+		case "radio":
+			for _, rb := range f.RadioButtonGroups {
+				if rb.Name == p[1] {
+					rb.Value = p[2]
+				}
+			}
+		}
+	}
+
+	ctx.RemoveSignature()
+	delete(ctx.RootDict, "Perms")
+	if ctx.Form != nil {
+		delete(ctx.Form, "XFA")
+		ctx.RootDict["AcroForm"] = ctx.Form
+	}
+	if _, _, err := form.FillForm(context.Background(), ctx, form.FillDetails(&f, nil), nil, form.JSON); err != nil {
+		return nil, err
+	}
+	if err := api.ValidateContext(context.Background(), ctx); err != nil {
+		return nil, err
+	}
+	bb, err := writeCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ctx2, err := rvo(bb, conf)
+	if err != nil {
+		return nil, err
+	}
+	return dumpFormFill(ctx2)
+}
+
+// inheritedKeys are the entries of a field that its kids inherit and the formfill dump shows.
+var inheritedKeys = [5]string{"FT", "Ff", "V", "DV", "Opt"}
+
+// entryHex is the hex of the PDFString of the entry key of d, `nil` if there is none.
+func entryHex(d types.Dict, key string) string {
+	v, found := d.Find(key)
+	if !found {
+		return "nil"
+	}
+	if v == nil {
+		return hx([]byte("null"))
+	}
+	return hx([]byte(v.PDFString()))
+}
+
+// collectFields appends the lines `field ...` of the terminal fields at and below o: the hex of
+// the name (the Ts joined by dots), then the inherited FT, Ff, V, DV and Opt. A kid is a field if
+// it has a T or Kids; the others are widgets of this field.
+func collectFields(t *model.XRefTable, o types.Object, prefix string, inh [5]string, depth int, seen map[int]bool, lines *[]string) error {
+	if len(*lines) >= maxDumpFields {
+		return nil
+	}
+	if ir, ok := o.(types.IndirectRef); ok {
+		n := ir.ObjectNumber.Value()
+		if seen[n] {
+			return nil
+		}
+		seen[n] = true
+	}
+	d, err := t.DereferenceDict(o)
+	if err != nil {
+		return err
+	}
+	if d == nil {
+		return nil
+	}
+
+	name := prefix
+	if s := d.StringEntry("T"); s != nil && *s != "" {
+		if name != "" {
+			name += "."
+		}
+		name += *s
+	}
+	next := inh
+	for i, key := range inheritedKeys {
+		if _, found := d.Find(key); found {
+			next[i] = entryHex(d, key)
+		}
+	}
+
+	var kids []types.Object
+	for _, k := range d.ArrayEntry("Kids") {
+		kd, err := t.DereferenceDict(k)
+		if err != nil {
+			return err
+		}
+		if kd == nil {
+			continue
+		}
+		_, hasT := kd.Find("T")
+		_, hasKids := kd.Find("Kids")
+		if hasT || hasKids {
+			kids = append(kids, k)
+		}
+	}
+	if len(kids) == 0 || depth >= maxDumpDepth {
+		*lines = append(*lines, fmt.Sprintf("field %s %s %s %s %s %s", hx([]byte(name)), next[0], next[1], next[2], next[3], next[4]))
+		return nil
+	}
+	for _, k := range kids {
+		if err := collectFields(t, k, name, next, depth+1, seen, lines); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dumpFormFill is the dump of the filled form, read back: a line per terminal field
+// (collectFields), a line per widget of the first maxPages pages (`widget <page> <Rect> <AS>`),
+// and the state of the catalog (`acroform`): whether AcroForm is a direct dictionary, and whether
+// Perms and Extensions of the catalog and XFA, SigFlags and NeedAppearances of the form are
+// present. The lines of the fields and of the widgets are sorted. examples/oracle.rs prints the
+// same lines.
+func dumpFormFill(ctx *model.Context) ([]byte, error) {
+	t := ctx.XRefTable
+	var top types.Array
+	if t.Form != nil {
+		top = t.Form.ArrayEntry("Fields")
+	}
+	seen := map[int]bool{}
+	var fields []string
+	for _, o := range top {
+		inh := [5]string{"nil", "nil", "nil", "nil", "nil"}
+		if err := collectFields(t, o, "", inh, 0, seen, &fields); err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(fields)
+
+	var widgets []string
+	for i := 1; i <= t.PageCount && i <= maxPages; i++ {
+		d, _, _, err := t.PageDict(context.Background(), i, false)
+		if err != nil {
+			return nil, err
+		}
+		o, found := d.Find("Annots")
+		if !found {
+			continue
+		}
+		annots, err := t.DereferenceArray(o)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range annots {
+			ad, err := t.DereferenceDict(a)
+			if err != nil {
+				return nil, err
+			}
+			if ad == nil {
+				continue
+			}
+			if s := ad.NameEntry("Subtype"); s == nil || *s != "Widget" {
+				continue
+			}
+			widgets = append(widgets, fmt.Sprintf("widget %05d %s %s", i, entryHex(ad, "Rect"), entryHex(ad, "AS")))
+		}
+	}
+	sort.Strings(widgets)
+
+	root := ctx.RootDict
+	af, _ := root.Find("AcroForm")
+	_, direct := af.(types.Dict)
+	var acro types.Dict
+	if af != nil {
+		var err error
+		if acro, err = t.DereferenceDict(af); err != nil {
+			return nil, err
+		}
+	}
+	has := func(d types.Dict, key string) bool {
+		_, found := d.Find(key)
+		return found
+	}
+
+	var b bytes.Buffer
+	for _, l := range fields {
+		b.WriteString(l + "\n")
+	}
+	for _, l := range widgets {
+		b.WriteString(l + "\n")
+	}
+	fmt.Fprintf(&b, "acroform direct=%t perms=%t xfa=%t sigflags=%t needappearances=%t extensions=%t\n",
+		direct, has(root, "Perms"), has(acro, "XFA"), has(acro, "SigFlags"), has(acro, "NeedAppearances"), has(root, "Extensions"))
 	return b.Bytes(), nil
 }
 

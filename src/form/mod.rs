@@ -1,5 +1,6 @@
-//! Form export: the fields of the form of a document as plain values (Go: `pkg/pdfcpu/form`,
-//! export.go:45-889 and the helpers of form.go that it uses).
+//! Form export and fill: the fields of the form of a document as plain values (Go:
+//! `pkg/pdfcpu/form`, export.go:45-889 and the helpers of form.go that it uses), and the fill of
+//! its check boxes and radio button groups from such values (fill.go, see [`fill_form`]).
 //!
 //! The model mirrors Go's export types. They have no JSON tags here: a caller that wants JSON
 //! writes it from these fields. The `Pages` and `FileName` of Go's `Form`, which the export does
@@ -11,11 +12,15 @@
 mod date;
 mod export;
 mod field;
+mod fill;
+#[cfg(test)]
+mod fill_tests;
 #[cfg(test)]
 mod tests;
 
 pub use export::export_form;
 pub use field::flags;
+pub use fill::{drop_form_rights, fill_form};
 
 /// `Header`: the meta data of the exported document.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

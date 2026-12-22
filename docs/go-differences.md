@@ -115,9 +115,32 @@ changes nothing in the read, validate and optimize passes here.
 - **Model.** `Form.Pages` and `Form.FileName` (set by other Go functions, not by the export) and
   the JSON tags are not modelled; a caller writes JSON from the fields.
 
+## Form fill (buttons and rights)
+
+`src/form/fill.rs` ports `FillForm` for check boxes and radio button groups, `RemoveSignature`
+and `dropFormRights`. The text and choice fills (`fillTx`, `fillCh`) are not ported yet.
+
+- **Typed form.** Go reads the values from JSON (`FillDetails`); `fill_form` takes the `Form` that
+  `export_form` returns, so the nil guards of Go's JSON path have no counterpart. A field without
+  an entry is left alone, as in Go.
+- **Text and choice fields.** A text, date, combo or list field that has an entry returns
+  `Error::UnsupportedResource`. Fonts, images and `NeedAppearances` are not ported.
+- **Map order.** Go picks the `CalcCheckBoxASNames` states, the radio state of `fillRadioButtons`
+  and the legacy radio match in map order. Here a dictionary iterates in byte order: the greatest
+  key other than `Off` for `CalcCheckBoxASNames` (default `Yes`), the first for
+  `fillRadioButtons`, the first decoded match for the legacy match.
+- **Aliasing.** Go changes the field dictionary in place. Here `fill_field` works on a copy and
+  stores it back only if it changed; a kid that is a reference is changed in the table, a direct
+  kid in the copy. A field that is its own kid does not see its own change mid-walk.
+- **Pages.** The widgets of a page come from `vstate.page_annots`, so the loop visits only pages
+  that have annotations and allocates nothing per page of the document.
+- **`RemoveSignature` without a form.** Go sets a nil form into `AcroForm`; here an empty direct
+  dictionary.
+- **Missing `FT`.** The error text omits the dictionary.
+
 ## Not ported
 
-Everything byblos never calls: the CLI, signing, filling and creating forms (form export is ported),
+Everything byblos never calls: the CLI, signing, filling text and choice fields, images, and creating forms (form export and button fill are ported),
 stamps and watermarks, n-up, booklets,
 merging, page edits, bookmarks, attachments, fonts, creating or changing encryption, non-empty
 passwords, configuration files. [scope.md](scope.md) lists them with the reason.

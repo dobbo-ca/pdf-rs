@@ -915,6 +915,33 @@ impl XRefTable {
         }
     }
 
+    /// `RemoveSignature`: for a signed or append-only document, removes the signature state from
+    /// the catalog (`Perms`, `Extensions`) and from the form (`SigFlags`, `XFA`, and for PDF 2.0
+    /// `NeedAppearances`), and makes the form the (direct) `AcroForm` of the catalog. Nothing
+    /// changes for another document. A catalog that does not resolve is left as it is.
+    pub fn remove_signature(&mut self) {
+        if !(self.signature_exist || self.append_only) {
+            return;
+        }
+        // Go reads the version through a nil check that panics; no version is not 2.0 here.
+        let pdf20 = matches!(self.version(), Ok(Version::V20));
+        if let Some(form) = self.form.as_mut() {
+            form.delete(b"SigFlags");
+            form.delete(b"XFA");
+            if pdf20 {
+                // deprecated in PDF 2.0
+                form.delete(b"NeedAppearances");
+            }
+        }
+        // Go's nil form becomes an empty `AcroForm`.
+        let form = self.form.clone().unwrap_or_default();
+        if let Ok(root) = self.catalog_mut() {
+            root.delete(b"Perms");
+            root.set(b"AcroForm", Object::Dict(form));
+            root.delete(b"Extensions");
+        }
+    }
+
     /// `EncryptDict`: the document encryption dictionary.
     ///
     /// # Errors

@@ -13,7 +13,7 @@
 //! each a header line `== <op> <kind>` and the content. An operation that fails as a whole has the
 //! kind `err`, holding `Error::class()`. Raw bytes are written as `hs()`.
 //!
-//! WP 27 adds `images`, `validate`, `rvo`, `formexport`, `propsadd`, `props`, `write` and `writeopt`, and the
+//! WP 27 adds `images`, `validate`, `rvo`, `formexport`, `formfill`, `propsadd`, `props`, `write` and `writeopt`, and the
 //! input-independent `build` op (`_build.g.txt`). The write and the properties use
 //! `WriteEnv::parity()`, which the Go oracle's hooks match.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
@@ -28,7 +28,7 @@ use pdf::object::text::{escaped_utf16_string, hex_literal_to_string, string_lite
 use pdf::object::write::array_pdf_string;
 use pdf::object::{Dict, LazyRef, Object, Rect, StreamDict};
 use pdf::{Bytes, Mem, WriteEnv};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Write as _};
 use std::io::Write as _;
 use std::path::Path;
@@ -64,7 +64,7 @@ fn run() -> Result<(), String> {
     for e in std::fs::read_dir(inp).map_err(|e| e.to_string())? {
         let e = e.map_err(|e| e.to_string())?;
         let name = e.file_name().to_string_lossy().into_owned();
-        if e.path().is_file() && !name.ends_with(".limits") {
+        if e.path().is_file() && !name.ends_with(".limits") && !name.ends_with(".fill") {
             names.push(name);
         }
     }
@@ -94,11 +94,12 @@ fn run() -> Result<(), String> {
             continue;
         }
         let side = std::fs::read_to_string(inp.join(format!("{name}.limits"))).ok();
+        let fill = std::fs::read_to_string(inp.join(format!("{name}.fill"))).ok();
         for (cn, mut limits) in configs(side.as_deref())? {
             if let Some(t) = threads {
                 limits.max_threads = t;
             }
-            doc(out, name, &data, cn, limits)?;
+            doc(out, name, &data, cn, limits, fill.as_deref())?;
             flush(out, name, cn)?;
         }
     }
@@ -227,7 +228,14 @@ fn put_err(out: &Path, name: &str, cn: &str, op: &str, e: &Error) -> Result<(), 
 /// The operations of one input under one configuration. The document is read twice: once for
 /// read, pages, streams and encode, and once, untouched, for budget, whose result depends on the
 /// budget state a read leaves.
-fn doc(out: &Path, name: &str, data: &[u8], cn: &str, limits: Limits) -> Result<(), String> {
+fn doc(
+    out: &Path,
+    name: &str,
+    data: &[u8],
+    cn: &str,
+    limits: Limits,
+    fill: Option<&str>,
+) -> Result<(), String> {
     let cfg = Config {
         limits,
         cmd: Cmd::Validate,
@@ -250,7 +258,7 @@ fn doc(out: &Path, name: &str, data: &[u8], cn: &str, limits: Limits) -> Result<
         }
         Err(e) => put_err(out, name, cn, "budget", &e)?,
     }
-    more_ops(out, name, data, cn, &cfg)
+    more_ops(out, name, data, cn, &cfg, fill)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -671,7 +679,14 @@ fn put_result(
 
 /// The operations that start from the bytes of the input. Each starts its own read, so none sees
 /// the state another left behind (main.go's `moreOps`).
-fn more_ops(out: &Path, name: &str, data: &[u8], cn: &str, cfg: &Config) -> Result<(), String> {
+fn more_ops(
+    out: &Path,
+    name: &str,
+    data: &[u8],
+    cn: &str,
+    cfg: &Config,
+    fill: Option<&str>,
+) -> Result<(), String> {
     let cancel = AtomicBool::new(false);
     let env = WriteEnv::parity();
 
@@ -704,6 +719,11 @@ fn more_ops(out: &Path, name: &str, data: &[u8], cn: &str, cfg: &Config) -> Resu
     let r = pdf::api::read_validate_and_optimize(data, &fe_cfg, &cancel)
         .and_then(|mut ctx| dump_form_export(&mut ctx, &env, &cancel));
     put_result(out, name, cn, "formexport", "dump", r)?;
+
+    if let Some(side) = fill {
+        let r = op_form_fill(data, cfg, side, &env, &cancel);
+        put_result(out, name, cn, "formfill", "dump", r)?;
+    }
 
     let add_cfg = Config {
         cmd: Cmd::AddProperties,
@@ -840,6 +860,213 @@ fn dump_form_export(
             t.locked
         );
     }
+    Ok(b.into_bytes())
+}
+
+/// The most fields and the deepest field tree that the `formfill` dump follows (main.go's
+/// `maxDumpFields` and `maxDumpDepth`).
+const MAX_DUMP_FIELDS: usize = 4096;
+const MAX_DUMP_DEPTH: usize = 32;
+
+/// `formfill`: the sequence of a caller on the form of the input, with the `.fill` sidecar of the
+/// input (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`) and
+/// `radio` (the option) are used). The form is read with `FillFormFields` and exported, the
+/// values of its check boxes and radio button groups are set from the sidecar by field name
+/// (the other kinds are dropped, as `fill_form` does not fill them yet), then `remove_signature`,
+/// `drop_form_rights`, `fill_form`, `validate_context` and `write_context`, and the dump is of a
+/// read of the output. `refused` is a document without fields.
+fn op_form_fill(
+    data: &[u8],
+    cfg: &Config,
+    side: &str,
+    env: &WriteEnv,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    let cfg = Config {
+        cmd: Cmd::FillFormFields,
+        ..*cfg
+    };
+    let mut ctx = pdf::api::read_validate_and_optimize(data, &cfg, cancel)?;
+    let (mut group, ok) = pdf::form::export_form(&mut ctx.xref, "", env, cancel)?;
+    let Some(mut form) = group.forms.pop() else {
+        return Ok(b"refused\n".to_vec());
+    };
+    if !ok {
+        return Ok(b"refused\n".to_vec());
+    }
+    form.text_fields.clear();
+    form.date_fields.clear();
+    form.combo_boxes.clear();
+    form.list_boxes.clear();
+    for line in side.lines() {
+        let p: Vec<&str> = line.splitn(3, '\t').collect();
+        let &[kind, name, value] = p.as_slice() else {
+            continue;
+        };
+        match kind {
+            "checkbox" => {
+                for cb in &mut form.check_boxes {
+                    if cb.name == name {
+                        cb.value = value == "true";
+                    }
+                }
+            }
+            "radio" => {
+                for rb in &mut form.radio_button_groups {
+                    if rb.name == name {
+                        rb.value = value.to_string();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    ctx.xref.remove_signature();
+    pdf::form::drop_form_rights(&mut ctx);
+    pdf::form::fill_form(&mut ctx, &form, env, cancel)?;
+    pdf::api::validate_context(&mut ctx, cancel)?;
+    let bytes = pdf::api::write_context(&mut ctx, env, cancel)?;
+
+    let mut ctx = pdf::api::read_validate_and_optimize(&bytes, &cfg, cancel)?;
+    dump_form_fill(&mut ctx.xref, cancel)
+}
+
+/// What a field takes from its ancestors: the `PDFString` of the nearest `FT`, `Ff`, `V`, `DV` and
+/// `Opt`, hex encoded, `nil` if there is none.
+#[derive(Clone)]
+struct Inherited([String; 5]);
+
+const INHERITED_KEYS: [&[u8]; 5] = [b"FT", b"Ff", b"V", b"DV", b"Opt"];
+
+/// The hex of the `PDFString` of the entry `key` of `d`, `nil` if there is none.
+fn entry_hex(d: &Dict, key: &[u8]) -> String {
+    match d.find(key) {
+        Some(v) => hx(&v.pdf_string()),
+        None => "nil".to_string(),
+    }
+}
+
+/// The lines `field ...` of the terminal fields at and below `o`: the hex of the name (the `T`s
+/// joined by dots), then the inherited `FT`, `Ff`, `V`, `DV` and `Opt`. A kid is a field if it has
+/// a `T` or `Kids`; the others are widgets of this field.
+fn collect_fields(
+    x: &mut XRefTable,
+    o: &Object,
+    prefix: &[u8],
+    inh: &Inherited,
+    depth: usize,
+    seen: &mut BTreeSet<i64>,
+    lines: &mut Vec<String>,
+) -> Result<(), Error> {
+    if lines.len() >= MAX_DUMP_FIELDS {
+        return Ok(());
+    }
+    if let Object::Ref(r) = o
+        && !seen.insert(r.num)
+    {
+        return Ok(());
+    }
+    let Some(d) = x.dereference_dict(o)?.cloned() else {
+        return Ok(());
+    };
+
+    let mut name = prefix.to_vec();
+    if let Some(t) = d.string_entry(b"T").filter(|t| !t.is_empty()) {
+        if !name.is_empty() {
+            name.push(b'.');
+        }
+        name.extend_from_slice(t);
+    }
+    let mut inh = inh.clone();
+    for (slot, key) in inh.0.iter_mut().zip(INHERITED_KEYS) {
+        if let Some(v) = d.find(key) {
+            *slot = hx(&v.pdf_string());
+        }
+    }
+
+    let mut kids = Vec::new();
+    for k in d.array_entry(b"Kids").cloned().unwrap_or_default() {
+        let is_field = x
+            .dereference_dict(&k)?
+            .is_some_and(|kd| kd.find(b"T").is_some() || kd.find(b"Kids").is_some());
+        if is_field {
+            kids.push(k);
+        }
+    }
+    if kids.is_empty() || depth >= MAX_DUMP_DEPTH {
+        let [ft, ff, v, dv, opt] = &inh.0;
+        lines.push(format!("field {} {ft} {ff} {v} {dv} {opt}", hx(&name)));
+        return Ok(());
+    }
+    for k in &kids {
+        collect_fields(x, k, &name, &inh, depth + 1, seen, lines)?;
+    }
+    Ok(())
+}
+
+/// The dump of the filled form, read back: a line per terminal field (`collect_fields`), a line
+/// per widget of the first `MAX_PAGES` pages (`widget <page> <Rect> <AS>`), and the state of the
+/// catalog (`acroform`): whether `AcroForm` is a direct dictionary, and whether `Perms` and
+/// `Extensions` of the catalog and `XFA`, `SigFlags` and `NeedAppearances` of the form are
+/// present. The lines of the fields and of the widgets are sorted.
+fn dump_form_fill(x: &mut XRefTable, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
+    let top = x
+        .form
+        .as_ref()
+        .and_then(|f| f.array_entry(b"Fields"))
+        .cloned()
+        .unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    let mut fields = Vec::new();
+    for o in &top {
+        let inh = Inherited(std::array::from_fn(|_| "nil".to_string()));
+        collect_fields(x, o, &[], &inh, 0, &mut seen, &mut fields)?;
+    }
+    fields.sort();
+
+    let mut widgets = Vec::new();
+    for i in 1..=x.page_count.min(MAX_PAGES) {
+        let (d, _, _) = x.page_dict(i, cancel)?;
+        let Some(o) = d.find(b"Annots") else {
+            continue;
+        };
+        let annots = x.dereference_array(o)?.cloned().unwrap_or_default();
+        for a in &annots {
+            let Some(ad) = x.dereference_dict(a)? else {
+                continue;
+            };
+            if ad.name_entry(b"Subtype") != Some(b"Widget".as_slice()) {
+                continue;
+            }
+            let (rect, state) = (entry_hex(ad, b"Rect"), entry_hex(ad, b"AS"));
+            widgets.push(format!("widget {i:05} {rect} {state}"));
+        }
+    }
+    widgets.sort();
+
+    let root = x.catalog()?.clone();
+    let af = root.find(b"AcroForm").cloned();
+    let direct = matches!(af, Some(Object::Dict(_)));
+    let form = match &af {
+        Some(o) => x.dereference_dict(o)?.cloned().unwrap_or_default(),
+        None => Dict::default(),
+    };
+    let has = |d: &Dict, key: &[u8]| d.find(key).is_some();
+
+    let mut b = String::new();
+    for l in fields.iter().chain(&widgets) {
+        let _ = writeln!(b, "{l}");
+    }
+    let _ = writeln!(
+        b,
+        "acroform direct={direct} perms={} xfa={} sigflags={} needappearances={} extensions={}",
+        has(&root, b"Perms"),
+        has(&form, b"XFA"),
+        has(&form, b"SigFlags"),
+        has(&form, b"NeedAppearances"),
+        has(&root, b"Extensions"),
+    );
     Ok(b.into_bytes())
 }
 

@@ -50,7 +50,7 @@ Ported files (each work package adds its files here; the Go paths are relative t
                                   pkg/pdfcpu/writeObjects_pdf.go
     src/parse/mod.rs              pkg/pdfcpu/model/parse.go
     src/parse/scan.rs             pkg/pdfcpu/scan/scan.go
-    src/model/xref.rs             pkg/pdfcpu/model/xreftable.go (:1-1000, :1205-1340, :2180-2345)
+    src/model/xref.rs             pkg/pdfcpu/model/xreftable.go (:1-1000, :1205-1340, :2180-2345, :3940 RemoveSignature)
     src/model/deref.rs            pkg/pdfcpu/model/dereference.go, recursion.go (:100-130),
                                   pkg/pdfcpu/read.go (compressedObject), pkg/pdfcpu/types/streamdict.go
                                   (LazyObjectStreamObject.GetData and DecodedObject)
@@ -158,8 +158,15 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/form/field.rs             pkg/pdfcpu/form/form.go (the helpers export uses),
                                   primitives/pdf.go (FieldFlags)
     src/form/date.rs              pkg/pdfcpu/primitives/date.go (:28-100)
+    src/form/fill.rs              pkg/pdfcpu/form/fill.go (:463-515 FillDetails, :517-776, :1170-1230,
+                                  :1300-1385), export.go (:156-227), form.go (:2015, :2193, :2204),
+                                  primitives/checkBox.go (:761 CalcCheckBoxASNames),
+                                  pkg/api/form.go (:577 dropFormRights)
     src/form/tests.rs             pkg/pdfcpu/form/export_annots_test.go, button_kind_test.go,
                                   form_test.go (export cases), pkg/api/test/form_test.go (:179-183)
+    src/form/fill_tests.rs        pkg/pdfcpu/form/fill_test.go (radio, lookup and error context cases),
+                                  fill_checkbox_test.go, ghsa_gx4m_7r76_vpww_test.go,
+                                  pkg/api/test/form_rights_test.go
     src/validate/font.rs          pkg/pdfcpu/validate/font.go, font_type1_test.go
     src/optimize/font_name.rs     pkg/pdfcpu/font/fontDict.go (Name), pkg/pdfcpu/primitives/font.go
                                   (FormFontResDict)
@@ -188,7 +195,7 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/validate/{action,destination,form,name_tree,number_tree,
                   outline,struct_tree,thread}.rs   stubs that name the Go file their package ports
     examples/oracle.rs            the parity operations of tests/parity/go/oracle (read, pages,
-                                  streams, budget, encode, images, validate, rvo, formexport, propsadd, props,
+                                  streams, budget, encode, images, validate, rvo, formexport, formfill, propsadd, props,
                                   write, writeopt, build: pkg/api/api.go ReadContext, Validate,
                                   ReadValidateAndOptimize, Properties, WriteContext,
                                   model/xreftable.go PageDict, DecodeStream, NewStreamDictForBuf,

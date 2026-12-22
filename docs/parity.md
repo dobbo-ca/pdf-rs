@@ -2,9 +2,9 @@
 
 The parity job runs pdf-go (a vendored snapshot at 113d693, plus a small determinism patch) and
 pdf-rs on the same inputs and requires the output trees to be byte-equal. The operations are
-`read`, `pages`, `streams`, `budget` and `encode` (WP 10), `images`, `validate`, `rav`, `rvo`, `formexport`, `propsadd`,
+`read`, `pages`, `streams`, `budget` and `encode` (WP 10), `images`, `validate`, `rav`, `rvo`, `formexport`, `formfill`, `propsadd`,
 `props`, `write` and `writeopt` (WP 27), and the input-independent `build` (docs/design.md
-section 12). 14 operations run on every input under every configuration, and `build` runs once.
+section 12). 14 operations run on every input under every configuration, `formfill` runs on the inputs that have a `.fill` sidecar, and `build` runs once.
 The `filter/*.txt` inputs run only `encode` and `zlevel` (the goflate encoder at levels 1 and 9).
 
 ```
@@ -169,6 +169,7 @@ panics: one fails the job.
 | `rav` | `.rav.dump` | `ReadAndValidate` (`ReadContext` and `ValidateContext`, the `api.ReadContextFile` path, without optimize), then the `read` dump |
 | `rvo` | `.rvo.dump` | `ReadValidateAndOptimize` (VALIDATE), then the `read` dump, then `names <sorted keys of XRefTable.Names, comma-separated>` and `form <true\|false>` (whether `XRefTable.Form` is set) |
 | `formexport` | `.formexport.dump` | `ReadValidateAndOptimize` (FILLFORMFIELDS), then `form.ExportForm(ctx.XRefTable, "")`: `ok <bool>` and one line per field of `Forms[0]` (the header is left out: its version and clock differ), in the order of the Go structs: `text`, `date`, `check`, `radio`, `combo`, `list`, then the fields of the struct, each text hex encoded, pages comma-joined, lists as `[h1,h2]`, bools as `true`/`false`. The options of a radio button group are printed sorted: Go takes the appearance states of a widget in map order, Rust in byte order |
+| `formfill` | `.formfill.dump` | only for an input with a `.fill` sidecar (lines `kind<TAB>name<TAB>value`, `kind` `checkbox` or `radio`; `-gen` writes it for the `samples/form` fixtures that have button fields: every checkbox set to the opposite value, every radio group to its last option; the Go `-gen` stops on a widget whose appearance has more than one non-`Off` state, `MULTISTATE`, because Go would pick one in map order). `ReadValidateAndOptimize` (FILLFORMFIELDS), `ExportForm`, the text, date, combo and list entries cleared (their fill is not ported), the sidecar applied, `RemoveSignature`, `Perms` and `XFA` deleted, `AcroForm` set to the form, `FillForm`, `ValidateContext`, write, re-read; then per terminal field sorted by name (`FT`, `Ff`, `V`, `DV`, `Opt`), per widget sorted by page and `Rect` (`AS`), and the keys of `AcroForm` (`Perms`, `XFA`, `SigFlags`, `NeedAppearances`, `Extensions`, direct or not) |
 | `propsadd` | `.propsadd.dump` | `ReadValidateAndOptimize` (ADDPROPERTIES), `PropertiesAdd({"Title": "parity", "Key": "Wert ü"})`, then the `read` dump |
 | `props` | `.props.out` | `api.Properties`: sorted `key=value` lines, with `\`, newline and carriage return escaped as `\\`, `\n`, `\r` |
 | `write` | `.write.out`, `.write.redump` | `ReadContext` then `api.WriteContext` into memory: the length and hash of the exact bytes; then the `read` dump of a read of those bytes under the same configuration (`err <class>` in the file if that read fails). An error of the write is `.write.err` |
@@ -336,7 +337,7 @@ Every call byblos makes is run by an operation, or is the plain access of one th
 | `ReadContext`, `ReadContextFile` (the same call on a file) | `read`, and the start of `pages`, `streams`, `budget`, `encode`, `images`, `write` |
 | `Validate` | `validate` |
 | `ReadAndValidate` | `rav` |
-| `ReadValidateAndOptimize` | `rvo`, `formexport`, `propsadd`, `props`, `writeopt` |
+| `ReadValidateAndOptimize` | `rvo`, `formexport`, `formfill`, `propsadd`, `props`, `writeopt` |
 | `Properties`, `PropertiesAdd` | `props`, `propsadd` |
 | `WriteContext` | `write`, `writeopt`, `build` |
 | `CreateXRefTableWithRootDict`, `CreateContext` | `build` |

@@ -210,7 +210,7 @@ func run(in, out string) {
 	}
 	names := make([]string, 0, len(ents))
 	for _, e := range ents {
-		if !e.IsDir() && !strings.HasSuffix(e.Name(), ".limits") {
+		if !e.IsDir() && !strings.HasSuffix(e.Name(), ".limits") && !strings.HasSuffix(e.Name(), ".fill") {
 			names = append(names, e.Name())
 		}
 	}
@@ -230,6 +230,8 @@ func run(in, out string) {
 		if err != nil {
 			side = nil
 		}
+		// A missing sidecar is nil: the formfill op runs only for inputs that have one.
+		formFillSide, _ = os.ReadFile(filepath.Join(in, name+".fill"))
 		for _, c := range configs(side) {
 			doc(out, name, data, c)
 			flush(out, name, c.name)

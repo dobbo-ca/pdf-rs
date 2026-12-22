@@ -32,7 +32,9 @@ import (
 
 	"github.com/dobbo-ca/pdf-go/pkg/api"
 	"github.com/dobbo-ca/pdf-go/pkg/filter"
+	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/form"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/model"
+	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/types"
 )
 
 const (
@@ -107,6 +109,7 @@ func gen(dataDir, outDir string) {
 	}
 	for _, f := range pdfs {
 		g.emit(f.name, f.data)
+		g.fillSidecar(f.name, f.data)
 		g.mutate(f.name, f.data)
 		if len(f.data) <= boundMax {
 			g.boundaries(f.name, f.data)
@@ -120,6 +123,106 @@ func gen(dataDir, outDir string) {
 		}
 	}
 	fmt.Printf("generated %d files\n", g.count)
+}
+
+// ---- the fill sidecar of a form sample ---------------------------------------------------
+
+// fillSidecar writes `<name>.fill` for a form sample (a file under samples/form) that has check
+// boxes or radio button groups: one line `kind<TAB>name<TAB>value` per check box (the opposite of
+// its value, `true` or `false`) and per radio button group (its last option), by field name. The
+// formfill op of both oracles reads it. A widget with more than one appearance state other than
+// Off (in its down appearance or in its normal one) makes the Go fill pick one at random, so it
+// is reported as `MULTISTATE <name>` and the generation fails.
+func (g *generator) fillSidecar(name string, data []byte) {
+	if !strings.HasPrefix(name, "samples__form__") {
+		return
+	}
+	conf := model.NewStatelessConfiguration()
+	conf.Cmd = model.FILLFORMFIELDS
+	ctx, err := api.ReadValidateAndOptimize(context.Background(), bytes.NewReader(data), conf, nil)
+	if err != nil {
+		return
+	}
+	fg, ok, err := form.ExportForm(context.Background(), ctx.XRefTable, "")
+	if err != nil || !ok || len(fg.Forms) == 0 {
+		return
+	}
+	usable := func(s string) bool { return s != "" && !strings.ContainsAny(s, "\t\r\n") }
+	f := fg.Forms[0]
+	var b strings.Builder
+	multi := false
+	for _, cb := range f.CheckBoxes {
+		if usable(cb.Name) {
+			fmt.Fprintf(&b, "checkbox\t%s\t%t\n", cb.Name, !cb.Value)
+		}
+		multi = multiState(ctx.XRefTable, cb.ID, cb.Name) || multi
+	}
+	for _, rb := range f.RadioButtonGroups {
+		if usable(rb.Name) && len(rb.Options) > 0 && usable(rb.Options[len(rb.Options)-1]) {
+			fmt.Fprintf(&b, "radio\t%s\t%s\n", rb.Name, rb.Options[len(rb.Options)-1])
+		}
+		multi = multiState(ctx.XRefTable, rb.ID, rb.Name) || multi
+	}
+	if multi {
+		fatalf("MULTISTATE in %s", name)
+	}
+	if b.Len() == 0 {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(g.out, name+".fill"), []byte(b.String()), 0o644); err != nil {
+		fatalf("%v", err)
+	}
+}
+
+// multiState reports whether the field with the id (its object numbers, dotted; the last is the
+// field's) or one of its kids has more than one appearance state other than Off, and prints
+// `MULTISTATE <field name>` if so.
+func multiState(t *model.XRefTable, id, name string) bool {
+	nr, err := strconv.Atoi(id[strings.LastIndex(id, ".")+1:])
+	if err != nil {
+		return false
+	}
+	d, err := t.DereferenceDict(*types.NewIndirectRef(nr, 0))
+	if err != nil || d == nil {
+		return false
+	}
+	widgets := []types.Dict{d}
+	for _, k := range d.ArrayEntry("Kids") {
+		if kd, err := t.DereferenceDict(k); err == nil && kd != nil {
+			widgets = append(widgets, kd)
+		}
+	}
+	for _, w := range widgets {
+		o, found := w.Find("AP")
+		if !found || o == nil {
+			continue
+		}
+		ap, err := t.DereferenceDict(o)
+		if err != nil || ap == nil {
+			continue
+		}
+		for _, key := range []string{"D", "N"} {
+			o, found = ap.Find(key)
+			if !found || o == nil {
+				continue
+			}
+			states, err := t.DereferenceDict(o)
+			if err != nil {
+				continue
+			}
+			n := 0
+			for k := range states {
+				if k != "Off" {
+					n++
+				}
+			}
+			if n > 1 {
+				fmt.Printf("MULTISTATE %s\n", name)
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---- mutations of a real file ------------------------------------------------------------
