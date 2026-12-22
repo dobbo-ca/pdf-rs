@@ -29,9 +29,10 @@
 //!   corrupt is kept as its `Loc`.
 //! * Go's `Context.Optimize` is `Context::optimize` (a `write::RedundantObjs`, which WP 26
 //!   added) between calls. [`optimize_xref_table`] builds the [`OptimizationContext`] from it,
-//!   fills in the sets, and puts the three sets back; the other registries live for the one
-//!   call, because nothing that is reached reads them afterwards. So [`cache_form_fonts`]
-//!   registers the fonts of the form in a context of its own, which it drops.
+//!   fills in the sets, and puts the three sets back, with the one font object that form fill
+//!   reads (`roboto_font_obj`); the other registries live for the one call, because nothing
+//!   that is reached reads them afterwards. So [`cache_form_fonts`] registers the fonts of
+//!   the form in a context of its own, which it drops.
 //! * Not ported, because nothing observable depends on them (docs/design.md section 1, row
 //!   13): the content-stream deduplication (optimize.go:46-247, off by configuration:
 //!   `OptimizeDuplicateContentStreams=false`, so `ContentStreamCache` is absent), the stats
@@ -68,6 +69,7 @@ pub mod font_name;
 use crate::config::Cmd;
 use crate::crypto::sha256;
 use crate::error::Error;
+use crate::font::ROBOTO;
 use crate::ledger::{Held, Mem};
 use crate::model::deref::type_name;
 use crate::model::equal::equal_objects;
@@ -221,10 +223,15 @@ impl OptimizationContext {
         }
     }
 
-    /// The sets that the writer reads and prunes (`write::RedundantObjs`), which is all that
-    /// outlives the optimization.
+    /// The sets that the writer reads and prunes and the Roboto font object that form fill
+    /// reuses (`write::RedundantObjs`), which is all that outlives the optimization.
     pub fn into_redundant(self) -> RedundantObjs {
+        let roboto = self
+            .font_objects
+            .iter()
+            .find(|(_, f)| f.font_name == ROBOTO.as_bytes() && !f.prefix.is_empty());
         RedundantObjs {
+            roboto_font_obj: roboto.map(|(n, _)| *n),
             duplicate_font_objs: self.duplicate_font_objs,
             duplicate_image_objs: self.duplicate_image_objs,
             duplicate_info_objs: self.duplicate_info_objs,

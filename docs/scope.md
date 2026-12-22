@@ -364,7 +364,7 @@ pdf-rs does not port any of the following.
 
 - `pkg/cli` and `cmd/`
 - `pkg/pdfcpu/sign` and `pkcs7`; certificates (certificate*.go)
-- `pkg/pdfcpu/primitives`, `create`, `draw`, `color`, `format`, `matrix`, and of `pkg/pdfcpu/form` all but the form export and the button fill (export.go, fill.go without text, choice and images, the helpers of form.go that they use; with `primitives/date.go`, `FieldFlags` and `CalcCheckBoxASNames`, which they need, in `src/form`; and the line-metric helpers `formatFontSize`, `fontLineMetrics`, `fontSizeForLineHeight` and `alignedFieldTextX` of `primitives/font.go`, in `src/form/layout.rs`)
+- `pkg/pdfcpu/primitives`, `create`, `draw`, `color`, `format`, `matrix`, and of `pkg/pdfcpu/form` all but the form export and the button, text and date fill (export.go, fill.go without choice and images, the helpers of form.go that they use; with the appearance streams of `primitives/textField.go` and `dateField.go`, `primitives/date.go`, `FieldFlags` and `CalcCheckBoxASNames`, which they need, in `src/form`; and the line-metric helpers `formatFontSize`, `fontLineMetrics`, `fontSizeForLineHeight` and `alignedFieldTextX` of `primitives/font.go`, in `src/form/layout.rs`, and its font resolution in `src/form/da.rs`)
 - `pkg/pdfcpu/font`, except `Name`, `ErrCorruptFontDict`, the Type 0 embedding path with `UpdateUserfonts` and the font facts of form fill (`src/font/dict.rs`, `cmap.rs`)
 - `pkg/font`, except the parse, install, subset and metrics path (`install.go`, `metrics.go`, `repository.go`) for the embedded Roboto
 - `internal/corefont`, except the standard font metrics tables and `CoreFontCharWidth` (`src/write/corefont*.rs`); `internal/netutil`, `internal/inputlimit`, `internal/fileutil`
@@ -396,7 +396,7 @@ and certificate directories, `NewAESConfiguration` and `NewRC4Configuration`.
 - extract.go: `imageStub`, which is what `stub=true` would need.
 - model/image.go: everything except the `Image` struct and the image limits.
 - model/xreftable.go: the page-boundary, insert and blank-page code, and the name-tree editing.
-- types: `layout.go`, `paperSize.go`, `anchor.go`, `Reverse`, `QuadLiteral`, `Dim`, the
+- types: `layout.go`, `paperSize.go`, `anchor.go`, `QuadLiteral`, `Dim`, the
   `ObjectStreamDict` builders.
 - filter: every `Encode` except Flate, the LZW writer.
 - validate: the link checking and the strict-only branches.

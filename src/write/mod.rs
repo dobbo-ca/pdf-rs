@@ -29,7 +29,7 @@ mod objects;
 mod pages;
 mod pdf20;
 
-pub(crate) use corefont::{core_font_bbox, core_font_char_width};
+pub(crate) use corefont::{core_font_bbox, core_font_char_width, win_ansi_glyphs};
 pub use objects::OBJECT_STREAM_MAX_OBJECTS;
 pub use pdf20::hooks;
 
@@ -81,6 +81,9 @@ pub struct RedundantObjs {
     pub duplicate_image_objs: BTreeSet<i64>,
     /// `DuplicateInfoObjects`.
     pub duplicate_info_objs: BTreeSet<i64>,
+    /// The lowest object number of a font object (Go's `FontObjects`) that is a subset of
+    /// Roboto-Regular, which form fill reuses (`ensureUTF8FormFont`).
+    pub roboto_font_obj: Option<i64>,
 }
 
 /// `WriteContext`: the state of writing one PDF file, and the file so far.

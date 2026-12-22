@@ -602,6 +602,7 @@ fn redundant_objects_that_were_not_written_are_freed() {
         duplicate_font_objs: BTreeSet::from([2]),
         duplicate_image_objs: BTreeSet::new(),
         duplicate_info_objs: BTreeSet::from([5]),
+        roboto_font_obj: None,
     });
 
     delete_redundant_objects(&mut ctx, &mut w, &no_cancel()).unwrap();

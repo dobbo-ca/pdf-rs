@@ -45,6 +45,11 @@ pub(crate) fn core_font_char_width(font_name: &[u8], c: u8) -> i64 {
     width.unwrap_or(1000)
 }
 
+/// `metrics.WinAnsiGlyphMap`: the glyph name of each WinAnsi code that has one.
+pub(crate) fn win_ansi_glyphs() -> &'static [(u8, &'static str)] {
+    &WIN_ANSI_GLYPHS
+}
+
 /// `coreFontDescriptor`: a new font descriptor object for the standard font `name`.
 fn core_font_descriptor(x: &mut XRefTable, name: &[u8], fm: &FontMetrics) -> Result<Ref, Error> {
     // Nonsymbolic.

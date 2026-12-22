@@ -847,6 +847,7 @@ fn the_sets_of_the_writer_round_trip() {
         duplicate_font_objs: BTreeSet::from([1]),
         duplicate_image_objs: BTreeSet::from([2]),
         duplicate_info_objs: BTreeSet::from([3]),
+        roboto_font_obj: None,
     };
     let o = OptimizationContext::from_redundant(red);
     assert!(o.fonts.is_empty() && o.cache.is_empty());
@@ -854,4 +855,20 @@ fn the_sets_of_the_writer_round_trip() {
     assert_eq!(back.duplicate_font_objs, BTreeSet::from([1]));
     assert_eq!(back.duplicate_image_objs, BTreeSet::from([2]));
     assert_eq!(back.duplicate_info_objs, BTreeSet::from([3]));
+}
+
+/// The Roboto subset that form fill reuses is the one of the lowest object number.
+#[test]
+fn the_roboto_subset_outlives_the_optimization() {
+    let font = |prefix: &str, name: &str| FontObject {
+        prefix: prefix.as_bytes().to_vec(),
+        font_name: name.as_bytes().to_vec(),
+        ..FontObject::default()
+    };
+    let mut o = OptimizationContext::default();
+    o.font_objects.insert(3, font("", "Roboto-Regular"));
+    o.font_objects.insert(4, font("ABCDEF", "Helvetica"));
+    o.font_objects.insert(9, font("ABCDEF", "Roboto-Regular"));
+    o.font_objects.insert(5, font("ABCDEF", "Roboto-Regular"));
+    assert_eq!(o.into_redundant().roboto_font_obj, Some(5));
 }

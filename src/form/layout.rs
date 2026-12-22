@@ -2,6 +2,7 @@
 //! `DecodeUTF8ToByte`, `PrepBytes` and `WordWrapFloat` with their helpers, types/string.go
 //! `Reverse`, primitives/font.go).
 
+use super::nfc::nfc;
 use crate::error::Error;
 use crate::font::repository::{
     bounding_box, glyph_ids, go_runes, is_core_font, is_user_font, text_width, user_space_units,
@@ -71,24 +72,10 @@ pub fn decode_utf8_to_byte(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// `types.Reverse` without its NFC pass: only characters that NFC leaves unchanged are accepted.
-fn reverse(s: &str) -> Result<String, Error> {
-    let stable = |c: char| {
-        matches!(
-            c,
-            '\0'..='\u{7f}'
-                | '\u{c0}'..='\u{d6}'
-                | '\u{d8}'..='\u{f6}'
-                | '\u{f8}'..='\u{ff}'
-                | '\u{5d0}'..='\u{5ea}'
-                | '\u{621}'..='\u{64a}'
-                | '\u{660}'..='\u{669}'
-        )
-    };
-    if !s.chars().all(stable) {
-        return Err(Error::UnsupportedResource.context("reverse right-to-left text"));
-    }
-    Ok(s.chars().rev().collect())
+/// `types.Reverse`: the runes of the NFC form of `s`, last first.
+fn reverse(s: &[u8]) -> String {
+    let runes: String = go_runes(&nfc(s)).collect();
+    runes.chars().rev().collect()
 }
 
 /// `prepareEmbeddedUserFontBytes`: the glyph IDs of `s`, recorded in `x.used_gids`.
@@ -152,7 +139,7 @@ pub fn prep_bytes(
     let reversed;
     let mut s = s;
     if rtl {
-        reversed = reverse(&go_runes(s).collect::<String>())?;
+        reversed = reverse(s);
         s = reversed.as_bytes();
     }
     let bb = if embed {
@@ -490,12 +477,10 @@ mod tests {
     }
 
     #[test]
-    fn reverse_accepts_only_nfc_stable_characters() {
-        assert_eq!(reverse("ab\u{e9}\u{5d0}\u{627}\u{661}").unwrap(), "\u{661}\u{627}\u{5d0}\u{e9}ba");
-        for s in ["e\u{301}", "\u{627}\u{653}", "\u{d7}", "\u{4e00}", "\u{fb1d}"] {
-            let err = reverse(s).unwrap_err();
-            assert_eq!(err.root(), &Error::UnsupportedResource, "{s}");
-        }
+    fn reverse_composes_first() {
+        assert_eq!(reverse(b"ab\xff"), "\u{fffd}ba");
+        let s = "e\u{301}\u{5d0}\u{627}\u{653}";
+        assert_eq!(reverse(s.as_bytes()), "\u{622}\u{5d0}\u{e9}");
     }
 
     #[test]
