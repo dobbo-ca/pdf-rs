@@ -324,7 +324,10 @@ fn fill_details_match_unnamed_fields_by_id() {
         assert_eq!(values, [want], "{ft:?}");
         assert!(!lock);
         assert!(form.fill_details("3", "", ft).is_none(), "{ft:?}");
-        assert!(Form::default().fill_details("2", "", ft).is_none(), "{ft:?}");
+        assert!(
+            Form::default().fill_details("2", "", ft).is_none(),
+            "{ft:?}"
+        );
     }
 
     // A name matches when the id does not.
@@ -334,7 +337,9 @@ fn fill_details_match_unnamed_fields_by_id() {
         check_boxes: vec![named],
         ..Form::default()
     };
-    let (values, lock) = form.fill_details("1", "agree", FieldType::CheckBox).unwrap();
+    let (values, lock) = form
+        .fill_details("1", "agree", FieldType::CheckBox)
+        .unwrap();
     assert_eq!((values, lock), (vec!["t".to_string()], true));
 }
 
@@ -598,7 +603,10 @@ fn dropped_rights_are_not_written() {
     for drop_rights in [false, true] {
         let mut ctx = api::read_validate_and_optimize(&data, &cfg, &cancel).unwrap();
         let form = ctx.xref.form.as_mut().unwrap();
-        assert!(form.find(b"SigFlags").is_none(), "the sample must be unsigned");
+        assert!(
+            form.find(b"SigFlags").is_none(),
+            "the sample must be unsigned"
+        );
         form.set(b"XFA", Object::Array(Vec::new()));
         let form = form.clone();
         let perms = dict(&[("UR3", Object::Dict(dict(&[("Type", Object::name("Sig"))])))]);
