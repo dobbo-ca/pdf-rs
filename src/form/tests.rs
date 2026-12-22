@@ -5,7 +5,8 @@
 //! form, so that a test needs no file.
 
 use super::export::{
-    export_btn, extract_radio_button_group_options, fields_for_annots, locate_apn,
+    export_btn, extract_radio_button_group, extract_radio_button_group_options, fields_for_annots,
+    locate_apn,
 };
 use super::field::{
     Cx, fully_qualified_field_name, fully_qualified_field_name_depth, inherited_field_flags,
