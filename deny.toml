@@ -1,0 +1,13 @@
+# Licence check (cargo deny check licenses, run by the `licenses` job in ci.yml). A dependency
+# under any other licence fails CI.
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "Zlib"]
+confidence-threshold = 0.93
+
+# The one exception: this crate's src/write/corefont_data.rs holds font metrics derived from the
+# Adobe Core 14 AFM files, used under Adobe's terms (NOTICE, src/write/LICENSE-ADOBE-AFM.html).
+# cargo-deny scopes an exception to a crate, not a file; no other file of this crate uses it.
+[[licenses.exceptions]]
+crate = "pdf"
+allow = ["LicenseRef-Adobe-Core14-AFM"]

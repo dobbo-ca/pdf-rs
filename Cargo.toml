@@ -3,7 +3,7 @@ name = "pdf"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-license = "Apache-2.0"
+license = "Apache-2.0 AND LicenseRef-Adobe-Core14-AFM"
 description = "PDF reader, validator, optimizer and writer with strict resource limits. Rust port of the part of dobbo-ca/pdf-go (a pdfcpu fork) that byblos uses."
 publish = false
 
