@@ -111,8 +111,8 @@ pub(super) fn extract_radio_button_group_options(
             }
         }
 
-        let states = locate_apn(x, &kid)
-            .map_err(|e| e.context(format!("entry Kids[{i}]: appearance")))?;
+        let states =
+            locate_apn(x, &kid).map_err(|e| e.context(format!("entry Kids[{i}]: appearance")))?;
         for (k, _) in states.iter().flat_map(Dict::iter) {
             let k = lossy(k);
             if k.as_bytes() != OFF && seen.insert(k.clone()) {
@@ -681,7 +681,9 @@ fn export_page_fields(
                 .dereference_name_entry(&d, b"FT")
                 .map_err(|e| e.context(format!("field {id}: entry FT")))?
                 .0
-                .ok_or_else(|| Error::Corrupt("corrupt form field: missing entry FT".to_string()))?,
+                .ok_or_else(|| {
+                    Error::Corrupt("corrupt form field: missing entry FT".to_string())
+                })?,
         };
 
         let alt_name = match x.dereference_string_entry(&d, b"TU") {

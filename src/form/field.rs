@@ -320,7 +320,10 @@ pub(super) fn is_field(
     if let Some(parent) = d.indirect_ref_entry(b"Parent")
         && !named
     {
-        let msg = format!("widget obj#{obj_nr}: parent obj#{}: dereference", parent.num);
+        let msg = format!(
+            "widget obj#{obj_nr}: parent obj#{}: dereference",
+            parent.num
+        );
         let Some(p) = dict_of(x, parent)
             .map_err(|e| e.context(msg))?
             .filter(|p| !p.is_empty())
