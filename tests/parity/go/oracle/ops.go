@@ -1,6 +1,6 @@
 // The operations of the second half of the parity harness (docs/design.md section 12, WP 27):
 // images, validate, rvo, formexport, formfill, propsadd, props, write, writeopt, and the
-// input-independent build and fontinstall ops.
+// input-independent build, fontinstall and fontsubset ops.
 // examples/oracle.rs has the same operations, file names and formats.
 package main
 
@@ -720,15 +720,17 @@ func textOrErr(s string, err error) string {
 // fontinstall
 
 // fontInstall installs the embedded Roboto as pdf-go does (InitializeConfiguration on an empty
-// directory) and dumps it. It needs no input; it writes `_font.g.txt`.
+// directory) and dumps it and its subsets. It needs no input; it writes `_font.g.txt`.
 func fontInstall(out string) {
 	const name, c = "_font", "g"
+	root, err := os.MkdirTemp("", "oracle-font")
+	if err != nil {
+		fatalf("%v", err)
+	}
+	defer os.RemoveAll(root)
+	var repo *font.Repository
+	var fd font.TTFLight
 	result(out, name, c, "fontinstall", "out", func() ([]byte, error) {
-		root, err := os.MkdirTemp("", "oracle-font")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(root)
 		conf, _, err := model.InitializeConfiguration(root)
 		if err != nil {
 			return nil, err
@@ -737,8 +739,8 @@ func fontInstall(out string) {
 		if !ok {
 			return nil, fmt.Errorf("fontinstall: no user font store")
 		}
-		repo := font.RepositoryForDir(dir)
-		fd, ok, err := repo.UserFont(context.Background(), "Roboto-Regular")
+		repo = font.RepositoryForDir(dir)
+		fd, ok, err = repo.UserFont(context.Background(), "Roboto-Regular")
 		if err != nil {
 			return nil, err
 		}
@@ -751,7 +753,69 @@ func fontInstall(out string) {
 		}
 		return fontDump(fd, bb), nil
 	})
+	if repo != nil {
+		result(out, name, c, "fontsubset", "out", func() ([]byte, error) {
+			return fontSubsets(repo, fd)
+		})
+	}
 	flush(out, name, c)
+}
+
+// fontSubsets is, for each fixed glyph set, the length and hash of the subset font file, its
+// table directory and its `loca` offsets.
+func fontSubsets(repo *font.Repository, fd font.TTFLight) ([]byte, error) {
+	gids := func(text string) map[uint16]bool {
+		m := map[uint16]bool{}
+		for _, r := range text {
+			if gid, ok := fd.Chars[uint32(r)]; ok {
+				m[gid] = true
+			}
+		}
+		return m
+	}
+	notdefSpace := gids(" ")
+	notdefSpace[0] = true
+	sets := []struct {
+		name string
+		used map[uint16]bool
+	}{
+		{"empty", map[uint16]bool{}},
+		{"space", notdefSpace},
+		{"hello", gids("Hello")},
+		{"accented", gids("\u00c0\u00c9\u00f1\u011e")},
+	}
+	var b bytes.Buffer
+	for _, set := range sets {
+		bb, err := repo.Subset(context.Background(), "Roboto-Regular", set.used)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&b, "set %s %s\n", set.name, hs(bb))
+		var head, loca []byte
+		for i := range int(binary.BigEndian.Uint16(bb[4:])) {
+			e := bb[12+16*i:]
+			at, n := binary.BigEndian.Uint32(e[8:]), binary.BigEndian.Uint32(e[12:])
+			fmt.Fprintf(&b, "table %s %08x %d\n", e[:4], binary.BigEndian.Uint32(e[4:]), n)
+			switch string(e[:4]) {
+			case "head":
+				head = bb[at : at+n]
+			case "loca":
+				loca = bb[at : at+n]
+			}
+		}
+		b.WriteString("loca")
+		if head[51] == 1 {
+			for i := 0; i+4 <= len(loca); i += 4 {
+				fmt.Fprintf(&b, " %d", binary.BigEndian.Uint32(loca[i:]))
+			}
+		} else {
+			for i := 0; i+2 <= len(loca); i += 2 {
+				fmt.Fprintf(&b, " %d", 2*uint32(binary.BigEndian.Uint16(loca[i:])))
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.Bytes(), nil
 }
 
 // fontDump is the metrics of the installed font, then the length and hash of its font file and

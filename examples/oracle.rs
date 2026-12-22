@@ -14,9 +14,9 @@
 //! kind `err`, holding `Error::class()`. Raw bytes are written as `hs()`.
 //!
 //! WP 27 adds `images`, `validate`, `rvo`, `formexport`, `formfill`, `propsadd`, `props`, `write` and `writeopt`, and the
-//! input-independent `build` op (`_build.g.txt`), and `fontinstall` (`_font.g.txt`) is another
-//! input-independent op. The write and the properties use `WriteEnv::parity()`, which the Go
-//! oracle's hooks match.
+//! input-independent `build` op (`_build.g.txt`), and `fontinstall` and `fontsubset`
+//! (`_font.g.txt`) are two more input-independent ops. The write and the properties use
+//! `WriteEnv::parity()`, which the Go oracle's hooks match.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
 use pdf::config::{Cmd, Config, Limits};
@@ -1407,13 +1407,18 @@ fn build_text() -> Vec<u8> {
 // ---------------------------------------------------------------------------------------------
 // fontinstall
 
-/// The installed Roboto (main.go's `fontInstall`): `_font.g.txt`, section `fontinstall out`.
+/// The installed Roboto and its subsets (main.go's `fontInstall`): `_font.g.txt`, sections
+/// `fontinstall out` and `fontsubset out`.
 fn font_install(out: &Path) -> Result<(), String> {
     const NAME: &str = "_font";
     match pdf::font::roboto() {
         Some((fd, file)) => {
             let dump = font_dump(fd, file);
             put(out, NAME, "g", "fontinstall", "out", &dump)?;
+            match font_subsets(fd, file) {
+                Ok(dump) => put(out, NAME, "g", "fontsubset", "out", &dump)?,
+                Err(e) => put_err(out, NAME, "g", "fontsubset", &e)?,
+            }
         }
         None => {
             let e = Error::Corrupt("fontinstall: Roboto did not install".into());
@@ -1421,6 +1426,51 @@ fn font_install(out: &Path) -> Result<(), String> {
         }
     }
     flush(out, NAME, "g")
+}
+
+/// For each fixed glyph set: the length and hash of the subset font file, its table directory
+/// and its `loca` offsets.
+fn font_subsets(fd: &pdf::font::TTFLight, file: &[u8]) -> Result<Vec<u8>, Error> {
+    let gids = |text: &str| -> BTreeSet<u16> {
+        let gid = |c: char| fd.chars.get(&u32::from(c)).copied();
+        text.chars().filter_map(gid).collect()
+    };
+    let mut notdef_space = gids(" ");
+    notdef_space.insert(0);
+    let sets = [
+        ("empty", BTreeSet::new()),
+        ("space", notdef_space),
+        ("hello", gids("Hello")),
+        ("accented", gids("\u{c0}\u{c9}\u{f1}\u{11e}")),
+    ];
+    let mem = Mem::new(&Limits::default());
+    let mut b = Vec::new();
+    for (name, used) in sets {
+        let bb = pdf::font::subset(file, &used, &mem, &AtomicBool::new(false))?;
+        let _ = writeln!(b, "set {name} {}", hs(&bb));
+        let (mut head, mut loca) = (0, 0..0);
+        let count = u16::from_be_bytes([bb[4], bb[5]]);
+        for e in bb[12..].chunks_exact(16).take(usize::from(count)) {
+            let tag = String::from_utf8_lossy(&e[..4]);
+            let checksum = u32::from_be_bytes([e[4], e[5], e[6], e[7]]);
+            let at = u32::from_be_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let len = u32::from_be_bytes([e[12], e[13], e[14], e[15]]) as usize;
+            let _ = writeln!(b, "table {tag} {checksum:08x} {len}");
+            match &*tag {
+                "head" => head = at,
+                "loca" => loca = at..at + len,
+                _ => {}
+            }
+        }
+        let long = bb[head + 51] == 1;
+        let _ = write!(b, "loca");
+        for e in bb[loca].chunks_exact(if long { 4 } else { 2 }) {
+            let v = e.iter().fold(0u32, |v, &x| (v << 8) | u32::from(x));
+            let _ = write!(b, " {}", if long { v } else { 2 * v });
+        }
+        let _ = writeln!(b);
+    }
+    Ok(b)
 }
 
 /// The metrics of the installed font, then the length and hash of its font file and the tag,

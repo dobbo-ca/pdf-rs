@@ -1,6 +1,6 @@
-//! Fonts (Go: pkg/font). This is the TrueType install path of `install.go` and the validation of
-//! `metrics.go`, and the process-wide repository that holds the one installed font, the embedded
-//! Roboto Regular.
+//! Fonts (Go: pkg/font). This is the TrueType install path and subsetter of `install.go` and the
+//! validation of `metrics.go`, and the process-wide repository that holds the one installed
+//! font, the embedded Roboto Regular.
 //!
 //! Go's repository is a directory of gob files that `InitializeConfiguration` fills with Roboto
 //! (model/configuration.go:724). Here [`repository`] installs the embedded Roboto once, in
@@ -13,8 +13,8 @@
 //! Not ported: sanitising the PostScript name (the name of Roboto is fixed and a test pins it),
 //! gob, directories, collections and `cloneTTFLight`.
 //!
-//! The module is public only for the parity oracle; [`roboto`] is the one
-//! function it calls.
+//! The module is public only for the parity oracle; [`roboto`] and [`subset`] are the
+//! functions it calls.
 
 use crate::error::Error;
 use crate::write::check;
@@ -41,9 +41,12 @@ macro_rules! fail {
 }
 
 mod metrics;
+mod subset;
 mod ttf;
 
 pub use metrics::TTFLight;
+#[doc(hidden)]
+pub use subset::subset;
 
 use metrics::validate_ttf_light;
 use ttf::{
