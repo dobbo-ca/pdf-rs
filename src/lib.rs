@@ -162,6 +162,9 @@ pub mod doc;
 pub mod env;
 pub mod error;
 pub mod filter;
+/// The embedded font and its install path. Public for the parity oracle; not part of the API.
+#[doc(hidden)]
+pub mod font;
 pub mod form;
 #[doc(hidden)]
 pub mod fuzz_api;

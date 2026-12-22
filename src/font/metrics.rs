@@ -70,7 +70,7 @@ fn validate_postscript_name(name: &str) -> Result<(), Error> {
     }
     for (i, c) in name.bytes().enumerate() {
         if c <= 0x20 || c >= 0x7f || b"()<>[]{}/%".contains(&c) {
-            return Err(invalid!("PostScript name: bad byte {c:#x} at offset {i}"));
+            return Err(invalid!("PostScript name contains invalid byte {c:#x} at offset {i}"));
         }
     }
     Ok(())
@@ -85,7 +85,7 @@ fn validate_metric_counts(fd: &TTFLight, cancel: &AtomicBool) -> Result<(), Erro
         return Err(invalid!("glyph count {count} outside 1..65535"));
     }
     if hor <= 0 || hor > count {
-        return Err(invalid!("horizontal metrics count {hor} out of range"));
+        return Err(invalid!("horizontal metrics count {hor} outside 1..{count}"));
     }
     let widths = fd.glyph_widths.len();
     if i64::try_from(widths) != Ok(i64::from(count)) {
@@ -124,7 +124,7 @@ fn valid_unicode_scalar(r: u32) -> bool {
 fn validate_unicode_maps(fd: &TTFLight, cancel: &AtomicBool) -> Result<(), Error> {
     let (first, last) = (fd.first_char, fd.last_char);
     if first > last {
-        return Err(invalid!("first character {first} exceeds last {last}"));
+        return Err(invalid!("first character {first} exceeds last character {last}"));
     }
     let max_gid = i64::from(fd.glyph_count) - 1;
     for (&ch, &gid) in &fd.chars {
@@ -133,7 +133,9 @@ fn validate_unicode_maps(fd: &TTFLight, cancel: &AtomicBool) -> Result<(), Error
             return Err(invalid!("character {ch:#x} is not a Unicode scalar value"));
         }
         if i32::from(gid) >= fd.glyph_count {
-            return Err(invalid!("character U+{ch:04X} has bad glyph {gid}"));
+            return Err(invalid!(
+                "character U+{ch:04X} maps to glyph ID {gid} outside 0..{max_gid}"
+            ));
         }
     }
     for (&gid, &ch) in &fd.to_unicode {
@@ -142,7 +144,7 @@ fn validate_unicode_maps(fd: &TTFLight, cancel: &AtomicBool) -> Result<(), Error
             return Err(invalid!("ToUnicode glyph ID {gid} outside 0..{max_gid}"));
         }
         if !valid_unicode_scalar(ch) {
-            return Err(invalid!("ToUnicode glyph ID {gid} has non-scalar {ch:#x}"));
+            return Err(invalid!("ToUnicode glyph ID {gid} maps to non-scalar value {ch:#x}"));
         }
     }
     Ok(())
@@ -175,7 +177,7 @@ fn validate_unicode_planes(fd: &TTFLight, cancel: &AtomicBool) -> Result<(), Err
     for &ch in fd.to_unicode.values() {
         check(cancel)?;
         if !has_plane(fd, ch) {
-            return Err(invalid!("ToUnicode U+{ch:04X} has no Unicode plane entry"));
+            return Err(invalid!("ToUnicode value U+{ch:04X} has no Unicode plane entry"));
         }
     }
     Ok(())

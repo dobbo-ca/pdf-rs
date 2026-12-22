@@ -177,6 +177,28 @@ fn tag_str(tag: &[u8]) -> String {
     String::from_utf8_lossy(tag).into_owned()
 }
 
+/// Go's `%q` of a byte string.
+// ponytail: non-ASCII is escaped byte by byte; Go prints printable Unicode literally.
+fn go_quote(bytes: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for &b in bytes {
+        match b {
+            b'"' | b'\\' => out.extend(['\\', char::from(b)]),
+            0x20..=0x7E => out.push(char::from(b)),
+            0x07 => out.push_str("\\a"),
+            0x08 => out.push_str("\\b"),
+            0x09 => out.push_str("\\t"),
+            0x0A => out.push_str("\\n"),
+            0x0B => out.push_str("\\v"),
+            0x0C => out.push_str("\\f"),
+            0x0D => out.push_str("\\r"),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
 impl<'a> Tbl<'a> {
     fn uint16(self, off: usize) -> u16 {
         u16_at(self.data, off)
@@ -278,7 +300,8 @@ impl<'a> Tbl<'a> {
         wrap(self.require_size("name", need), "name records")?;
         for i in 0..count {
             let rec = base_off + i * 12;
-            let (pf, enc, lang) = (self.uint16(rec), self.uint16(rec + 2), self.uint16(rec + 4));
+            let (pf, enc) = (self.uint16(rec), self.uint16(rec + 2));
+            let lang = self.uint16(rec + 4);
             let length = usize::from(self.uint16(rec + 8));
             let off = usize::from(self.uint16(rec + 10));
             if self.uint16(rec + 6) != 6 {
@@ -289,9 +312,11 @@ impl<'a> Tbl<'a> {
                 Err(e) => return Err(e.context(format!("PostScript name record {i}"))),
             };
             if pf == 3 && enc == 1 && lang == 0x0409 {
-                if s.len() % 2 != 0 {
+                if !s.len().is_multiple_of(2) {
                     let n = s.len();
-                    return fail!("name table: record {i} has odd UTF-16 length {n}");
+                    return fail!(
+                        "name table: PostScript name record {i} has odd UTF-16 length {n}"
+                    );
                 }
                 fd.postscript_name = utf16_be_to_string(s);
                 return Ok(());
@@ -315,7 +340,7 @@ impl<'a> Tbl<'a> {
         }
         let num_of_long_hor_metrics = self.uint16(34);
         if num_of_long_hor_metrics == 0 {
-            return bad_data("hhea table: numOfLongHorMetrics is zero");
+            return bad_data("hhea table: numOfLongHorMetrics must be greater than zero");
         }
         fd.hor_metrics_count = i32::from(num_of_long_hor_metrics);
         Ok(())
@@ -338,7 +363,7 @@ impl<'a> Tbl<'a> {
         }
         let (hor, count) = (fd.hor_metrics_count, fd.glyph_count);
         if hor <= 0 || hor > count {
-            return fail!("hmtx table: metrics count {hor} outside 1..{count}");
+            return fail!("hmtx table: horizontal metrics count {hor} outside 1..{count}");
         }
         let (hor, count) = (hor as usize, count as usize);
         self.require_size("hmtx", hor * 4 + (count - hor) * 2)?;
@@ -413,7 +438,7 @@ fn prepare_cmap_format4(t: Tbl<'_>) -> Result<(Tbl<'_>, CMapFormat4Layout), Erro
     t.require_size("cmap format 4", declared)?;
     t.size = declared as u32;
     let seg_count_x2 = t.uint16(6);
-    if seg_count_x2 == 0 || seg_count_x2 % 2 != 0 {
+    if seg_count_x2 == 0 || !seg_count_x2.is_multiple_of(2) {
         return fail!("cmap format 4: invalid segCountX2 {seg_count_x2}");
     }
     let seg_count = usize::from(seg_count_x2 / 2);
@@ -467,7 +492,10 @@ fn parse_cmap_format4_segment(
     let ec = t.uint16(layout.end_off + segment * 2);
     let (start_code, end_code) = (u32::from(sc), u32::from(ec));
     if end_code < start_code {
-        return fail!("cmap format 4 segment {segment}: end precedes start");
+        return fail!(
+            "cmap format 4 segment {segment}: end code {end_code} precedes start code \
+             {start_code}"
+        );
     }
     if fd.first_char == 0 {
         fd.first_char = sc;
@@ -482,7 +510,10 @@ fn parse_cmap_format4_segment(
         if glyph_id != 0 {
             if i32::from(glyph_id) >= fd.glyph_count {
                 let count = fd.glyph_count;
-                return fail!("cmap 4: glyph {glyph_id} exceeds glyph count {count}");
+                return fail!(
+                    "cmap format 4: glyph ID {glyph_id} for code point {code:#x} exceeds \
+                     glyph count {count}"
+                );
             }
             fd.chars.insert(code, glyph_id);
             fd.to_unicode.insert(glyph_id, code);
@@ -502,7 +533,10 @@ impl Tbl<'_> {
             let start_code = t.uint16(layout.start_off + segment * 2);
             // Disjoint segments bound decoding to the 16-bit code space.
             if segment > 0 && start_code <= prev_end_code {
-                return fail!("cmap 4 segment {segment} overlaps the previous segment");
+                return fail!(
+                    "cmap format 4 segment {segment}: start code {start_code} does not follow \
+                     end code {prev_end_code} of the previous segment"
+                );
             }
             parse_cmap_format4_segment(t, fd, &layout, segment)?;
             prev_end_code = t.uint16(layout.end_off + segment * 2);
@@ -517,7 +551,10 @@ impl Tbl<'_> {
             let (start_code, end_code, start_glyph_id) = cmap_format12_group(t, fd, group)?;
             // Disjoint groups bound decoding to the Unicode code space.
             if group > 0 && start_code <= prev_code {
-                return fail!("cmap 12 group {group} overlaps the previous group");
+                return fail!(
+                    "cmap format 12 group {group}: start code {start_code:#x} does not follow \
+                     end code {prev_code:#x} of the previous group"
+                );
             }
             record_cmap_planes(&mut fd.planes, start_code, end_code, prev_code, group == 0);
             prev_code = end_code;
@@ -543,7 +580,9 @@ fn prepare_cmap_format12(t: Tbl<'_>) -> Result<(Tbl<'_>, u32), Error> {
     let num_groups = t.uint32(12);
     let required = 16 + u64::from(num_groups) * 12;
     if required > u64::from(declared) {
-        return fail!("cmap 12: {num_groups} groups exceed length {declared}");
+        return fail!(
+            "cmap format 12: {num_groups} groups require {required} bytes, length is {declared}"
+        );
     }
     Ok((t, num_groups))
 }
@@ -553,16 +592,22 @@ fn cmap_format12_group(t: Tbl<'_>, fd: &Ttf, group: u32) -> Result<(u32, u32, u3
     let start_code = t.uint32(base);
     let end_code = t.uint32(base + 4);
     if end_code < start_code {
-        return fail!("cmap 12 group {group}: end precedes start");
+        return fail!(
+            "cmap format 12 group {group}: end code {end_code:#x} precedes start code \
+             {start_code:#x}"
+        );
     }
     if end_code > 0x10FFFF {
-        return fail!("cmap 12 group {group}: end {end_code:#x} exceeds Unicode");
+        return fail!("cmap format 12 group {group}: end code {end_code:#x} exceeds Unicode");
     }
     let start_glyph_id = t.uint32(base + 8);
     let last_glyph_id = u64::from(start_glyph_id) + u64::from(end_code - start_code);
     let count = fd.glyph_count;
     if last_glyph_id > u64::from(u16::MAX) || last_glyph_id >= count as u64 {
-        return fail!("cmap 12 group {group}: range exceeds glyph count {count}");
+        return fail!(
+            "cmap format 12 group {group}: glyph range {start_glyph_id}..{last_glyph_id} \
+             exceeds glyph count {count}"
+        );
     }
     Ok((start_code, end_code, start_glyph_id))
 }
@@ -646,7 +691,8 @@ fn cmap_subtable_length(
 }
 
 /// `calcTableChecksum`: the sum of the big-endian words of `b`, without the checksum adjustment
-/// of `head` (word 2). A last partial word counts as zero-padded.
+/// of `head` (word 2). Every caller passes padded data (Go panics on a
+/// partial last word); a partial last word would count as zero.
 pub(super) fn calc_table_checksum(tag: &[u8], b: &[u8]) -> u32 {
     let mut sum = 0u32;
     for i in 0..b.len().div_ceil(4) {
@@ -689,12 +735,12 @@ pub(super) fn read_font_header(
         return Err(Error::Corrupt(msg.into()));
     }
     if version != SFNT_VERSION_TRUE_TYPE && version != SFNT_VERSION_TRUE_TYPE_APPLE {
-        let version = tag_str(version);
-        return fail!("unrecognized font format {version:?}");
+        let version = go_quote(version);
+        return fail!("unrecognized font format {version}");
     }
     let table_count = usize::from(u16_at(header, 4));
     if table_count == 0 || table_count > MAX_FONT_TABLE_COUNT {
-        return fail!("font table count {table_count} out of range");
+        return fail!("font table count {table_count} outside 1..{MAX_FONT_TABLE_COUNT}");
     }
     Ok((copy_bytes(header)?, table_count))
 }
@@ -709,7 +755,9 @@ pub(super) fn read_table_directory(
     let dir_size = c as i64 * 16;
     let dir_off = base_off.saturating_add(12);
     if dir_off > size.saturating_sub(dir_size) {
-        return fail!("table directory at {dir_off} exceeds the font");
+        return fail!(
+            "table directory at offset {dir_off}: size {dir_size} exceeds font size {size}"
+        );
     }
     match read_at(data, dir_off, c * 16) {
         Some(b) => Ok(b),
@@ -730,7 +778,7 @@ fn read_font_table(data: &[u8], size: i64, b: &[u8]) -> Result<(Vec<u8>, Table),
     }
     let ll = wrap(next_32_bit_aligned_length(l), "align size")?;
     if i64::from(o) > size.saturating_sub(i64::from(ll)) {
-        return fail!("table {tag} at {o}: size {ll} exceeds font size {size}");
+        return fail!("table {tag} at offset {o}: size {ll} exceeds font size {size}");
     }
     let Some(src) = read_at(data, i64::from(o), ll as usize) else {
         return fail!("table {tag} at offset {o}: read: unexpected EOF");
@@ -764,21 +812,23 @@ pub(super) fn validate_table_directory(
     for entry in b.chunks_exact(16) {
         let tag = &entry[..4];
         if !tags.insert(tag) {
-            let tag = tag_str(tag);
-            return fail!("duplicate table tag {tag:?}");
+            let tag = go_quote(tag);
+            return fail!("duplicate table tag {tag}");
         }
         let (offset, size) = (u32_at(entry, 8), u32_at(entry, 12));
         let tag = tag_str(tag);
         if size > MAX_FONT_TABLE_SIZE {
-            return fail!("table {tag}: size {size} exceeds the limit");
+            return fail!("table {tag}: size {size} exceeds limit {MAX_FONT_TABLE_SIZE}");
         }
         let padded = wrap(next_32_bit_aligned_length(size), "align size")?;
         if u64::from(offset) + u64::from(padded) > font_size as u64 {
-            return fail!("table {tag} at {offset}: size {padded} exceeds the font");
+            return fail!(
+                "table {tag} at offset {offset}: size {padded} exceeds font size {font_size}"
+            );
         }
         total_size += u64::from(padded);
         if total_size > MAX_FONT_FILE_SIZE {
-            return fail!("font table data size {total_size} exceeds the limit");
+            return fail!("font table data size {total_size} exceeds limit {MAX_FONT_FILE_SIZE}");
         }
     }
     Ok(())
@@ -833,8 +883,8 @@ fn validate_sfnt_header(header: &[u8]) -> Result<(), Error> {
     }
     let version = &header[..4];
     if version != SFNT_VERSION_TRUE_TYPE && version != SFNT_VERSION_TRUE_TYPE_APPLE {
-        let version = tag_str(version);
-        return fail!("font header: unsupported version {version:?}");
+        let version = go_quote(version);
+        return fail!("font header: unsupported version {version}");
     }
     Ok(())
 }
@@ -848,7 +898,7 @@ fn validate_ttf_table(tag: &[u8], t: &Table) -> Result<u32, Error> {
     let tag = tag_str(tag);
     if t.size > MAX_FONT_TABLE_SIZE {
         let size = t.size;
-        return fail!("table {tag}: size {size} exceeds the limit");
+        return fail!("table {tag}: size {size} exceeds limit {MAX_FONT_TABLE_SIZE}");
     }
     let padded = wrap(next_32_bit_aligned_length(t.size), "align size")?;
     if t.padded != padded {
@@ -897,10 +947,11 @@ fn prepare_ttf_output(header: &[u8], tables: &Tables) -> Result<(Vec<OutputTable
             checksum = calc_table_checksum(tag, &t.data);
         }
         out.push((checksum, offset as u32));
-        offset = wrap(next_ttf_offset(offset, padded), "output range")?;
+        let msg = format!("table {}: output range", tag_str(tag));
+        offset = next_ttf_offset(offset, padded).map_err(|e| e.context(msg))?;
     }
     if offset > MAX_FONT_FILE_SIZE {
-        return fail!("font output size {offset} exceeds the limit");
+        return fail!("font output size {offset} exceeds limit {MAX_FONT_FILE_SIZE}");
     }
     Ok((out, offset as usize))
 }
@@ -946,7 +997,7 @@ mod tests {
     use super::*;
 
     fn pad(mut bb: Vec<u8>) -> Vec<u8> {
-        while bb.len() % 4 != 0 {
+        while !bb.len().is_multiple_of(4) {
             bb.push(0);
         }
         bb
@@ -999,6 +1050,11 @@ mod tests {
         Tables::from([(tag.as_bytes().to_vec(), t)])
     }
 
+    /// `parse` on a font whose only table is `t`, under `tag`.
+    fn run(tag: &str, t: Table, fd: &mut Ttf) -> Result<(), Error> {
+        parse(&tables_of(tag, t), tag, fd)
+    }
+
     /// `cmapTestFont`.
     fn cmap_font(glyph_count: i32) -> Ttf {
         Ttf {
@@ -1029,7 +1085,7 @@ mod tests {
         ];
         for version in 0..=5u16 {
             for (flags, bold) in flags_bold {
-                let mut data = vec![0; 100];
+                let mut data = [0; 100];
                 put16(&mut data, 0, version);
                 put16(&mut data, 4, 700);
                 put16(&mut data, 62, flags);
@@ -1104,7 +1160,7 @@ mod tests {
     }
 
     fn cmap_format12(start: u32, end: u32, glyph: u32) -> Table {
-        let mut bb = vec![0; 28];
+        let mut bb = [0; 28];
         put16(&mut bb, 0, 12);
         put32(&mut bb, 4, 28);
         put32(&mut bb, 12, 1);
@@ -1190,10 +1246,10 @@ mod tests {
 
     #[test]
     fn cmap_directory_checks_offsets_and_keeps_the_cause() {
-        let mut bb = vec![0; 12];
+        let mut bb = [0; 12];
         put16(&mut bb, 2, 1);
         put32(&mut bb, 8, 12);
-        let r = table_for(&bb).view().parse_char_to_glyph_mapping_table(&mut cmap_font(2));
+        let r = run("cmap", table_for(&bb), &mut cmap_font(2));
         invalid_with(r, "encoding record 0");
 
         let valid = cmap_table(0, 10, &cmap_format12(0x10000, 0x10000, 1));
@@ -1206,15 +1262,15 @@ mod tests {
     #[test]
     fn cmap_without_a_usable_subtable_is_refused() {
         let unsupported = cmap_table(1, 0, &cmap_format12(0x41, 0x41, 1));
-        let r = unsupported.view().parse_char_to_glyph_mapping_table(&mut cmap_font(2));
+        let r = run("cmap", unsupported, &mut cmap_font(2));
         invalid_with(r, "unsupported encoding or format");
 
         // A format 14 subtable is skipped.
-        let mut variation = vec![0; 28];
+        let mut variation = [0; 28];
         put16(&mut variation, 0, 14);
         let subtable = table_for(&variation);
         let skipped = cmap_table(0, 5, &subtable);
-        let r = skipped.view().parse_char_to_glyph_mapping_table(&mut cmap_font(2));
+        let r = run("cmap", skipped, &mut cmap_font(2));
         invalid_with(r, "unsupported encoding or format");
     }
 
@@ -1246,20 +1302,20 @@ mod tests {
 
     #[test]
     fn font_header_rejects_invalid_core_fields() {
-        let mut data = vec![0; 44];
+        let mut data = [0; 44];
         put32(&mut data, 12, HEAD_MAGIC_NUMBER);
-        let r = table_for(&data).view().parse_font_header_table(&mut Ttf::default());
+        let r = run("head", table_for(&data), &mut Ttf::default());
         invalid_with(r, "unitsPerEm");
 
         put16(&mut data, 18, 1000);
         put32(&mut data, 12, 0);
-        let r = table_for(&data).view().parse_font_header_table(&mut Ttf::default());
+        let r = run("head", table_for(&data), &mut Ttf::default());
         invalid_with(r, "magic number");
     }
 
     #[test]
     fn post_script_reads_signed_angle_and_fixed_pitch() {
-        let mut data = vec![0; 16];
+        let mut data = [0; 16];
         put32(&mut data, 4, -98304i32 as u32);
         put32(&mut data, 12, 1);
         let mut fd = Ttf::default();
@@ -1271,13 +1327,13 @@ mod tests {
 
     #[test]
     fn windows_metrics_checks_version_specific_size() {
-        let mut data = vec![0; 72];
+        let mut data = [0; 72];
         put16(&mut data, 0, 2);
         let mut fd = Ttf {
             units_per_em: 1000,
             ..Ttf::default()
         };
-        let r = table_for(&data).view().parse_windows_metrics_table(&mut fd);
+        let r = run("OS/2", table_for(&data), &mut fd);
         invalid_with(r, "90 bytes");
     }
 
@@ -1297,9 +1353,9 @@ mod tests {
 
     #[test]
     fn naming_table_checks_records_and_strings() {
-        let mut truncated = vec![0; 6];
+        let mut truncated = [0; 6];
         put16(&mut truncated, 2, 1);
-        let r = table_for(&truncated).view().parse_naming_table(&mut Ttf::default());
+        let r = run("name", table_for(&truncated), &mut Ttf::default());
         invalid_with(r, "name records");
 
         let short = name_table(4, &[0, b'A']);
@@ -1329,7 +1385,7 @@ mod tests {
         assert_eq!(fd.postscript_name, "Ab");
 
         put16(&mut bb, 12, 5);
-        let r = table_for(&bb).view().parse_naming_table(&mut Ttf::default());
+        let r = run("name", table_for(&bb), &mut Ttf::default());
         invalid_with(r, "unable to identify PostScript name");
     }
 
@@ -1347,7 +1403,12 @@ mod tests {
         invalid_with(r, "numGlyphs");
 
         let hmtx = valid_table(4);
-        for (hor, want) in [(0, "metrics count"), (3, "outside"), (1, "at least 6 bytes")] {
+        let cases = [
+            (0, "metrics count"),
+            (3, "outside"),
+            (1, "expected at least 6 bytes"),
+        ];
+        for (hor, want) in cases {
             let mut fd = Ttf {
                 units_per_em: 1000,
                 glyph_count: 2,
@@ -1360,7 +1421,7 @@ mod tests {
 
     #[test]
     fn horizontal_metrics_repeat_the_last_advance() {
-        let mut data = vec![0; 10];
+        let mut data = [0; 10];
         put16(&mut data, 0, 500);
         put16(&mut data, 4, 1024);
         let mut fd = Ttf {
@@ -1369,7 +1430,7 @@ mod tests {
             hor_metrics_count: 2,
             ..Ttf::default()
         };
-        let r = table_for(&data).view().parse_horizontal_metrics_table(&mut fd);
+        let r = run("hmtx", table_for(&data), &mut fd);
         assert_eq!(r, Ok(()));
         assert_eq!(fd.glyph_widths, [244, 500, 500]);
     }
@@ -1386,6 +1447,7 @@ mod tests {
     #[test]
     fn create_ttf_rejects_invalid_inputs() {
         let name = |t: Table| tables_of("name", t);
+        let bad_tag = tables_of("bad", valid_table(4));
         let bad_padded = Table {
             chksum: 0,
             off: 0,
@@ -1405,7 +1467,7 @@ mod tests {
             (vec![0; 12], name(valid_table(4)), "unsupported version"),
             (header(0), Tables::new(), "missing tables"),
             (header(2), name(valid_table(4)), "table count"),
-            (header(1), tables_of("bad", valid_table(4)), "expected 4 bytes"),
+            (header(1), bad_tag, "expected 4 bytes"),
             (header(1), name(bad_padded), "padded size"),
             (header(1), name(bad_data), "data length"),
         ];

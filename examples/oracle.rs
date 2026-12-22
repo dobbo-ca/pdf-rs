@@ -14,8 +14,9 @@
 //! kind `err`, holding `Error::class()`. Raw bytes are written as `hs()`.
 //!
 //! WP 27 adds `images`, `validate`, `rvo`, `formexport`, `formfill`, `propsadd`, `props`, `write` and `writeopt`, and the
-//! input-independent `build` op (`_build.g.txt`). The write and the properties use
-//! `WriteEnv::parity()`, which the Go oracle's hooks match.
+//! input-independent `build` op (`_build.g.txt`), and `fontinstall` (`_font.g.txt`) is another
+//! input-independent op. The write and the properties use `WriteEnv::parity()`, which the Go
+//! oracle's hooks match.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
 use pdf::config::{Cmd, Config, Limits};
@@ -71,6 +72,7 @@ fn run() -> Result<(), String> {
     names.sort();
 
     build(out, threads)?;
+    font_install(out)?;
     for name in &names {
         let data = std::fs::read(inp.join(name)).map_err(|e| e.to_string())?;
         if name.ends_with(".txt") {
@@ -1398,6 +1400,76 @@ fn build_text() -> Vec<u8> {
                 let _ = writeln!(b, "escape {} err {}", hx(s), e.class());
             }
         }
+    }
+    b
+}
+
+// ---------------------------------------------------------------------------------------------
+// fontinstall
+
+/// The installed Roboto (main.go's `fontInstall`): `_font.g.txt`, section `fontinstall out`.
+fn font_install(out: &Path) -> Result<(), String> {
+    const NAME: &str = "_font";
+    match pdf::font::roboto() {
+        Some((fd, file)) => {
+            let dump = font_dump(fd, file);
+            put(out, NAME, "g", "fontinstall", "out", &dump)?;
+        }
+        None => {
+            let e = Error::Corrupt("fontinstall: Roboto did not install".into());
+            put_err(out, NAME, "g", "fontinstall", &e)?;
+        }
+    }
+    flush(out, NAME, "g")
+}
+
+/// The metrics of the installed font, then the length and hash of its font file and the tag,
+/// checksum and length of each entry of its table directory. Floats are their IEEE bits.
+fn font_dump(fd: &pdf::font::TTFLight, file: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    let _ = writeln!(b, "name {}", fd.postscript_name);
+    let _ = writeln!(b, "protected {}", fd.protected);
+    let _ = writeln!(b, "unitsperem {}", fd.units_per_em);
+    let _ = writeln!(b, "ascent {}", fd.ascent);
+    let _ = writeln!(b, "descent {}", fd.descent);
+    let _ = writeln!(b, "capheight {}", fd.cap_height);
+    let _ = writeln!(b, "firstchar {}", fd.first_char);
+    let _ = writeln!(b, "lastchar {}", fd.last_char);
+    let [u0, u1, u2, u3] = fd.unicode_range;
+    let _ = writeln!(b, "unicoderange {u0} {u1} {u2} {u3}");
+    let bbox = [fd.ll_x, fd.ll_y, fd.ur_x, fd.ur_y];
+    let [llx, lly, urx, ury] = bbox.map(f64::to_bits);
+    let _ = writeln!(b, "bbox {llx:016x} {lly:016x} {urx:016x} {ury:016x}");
+    let _ = writeln!(b, "italic {:016x}", fd.italic_angle.to_bits());
+    let _ = writeln!(b, "fixedpitch {}", fd.fixed_pitch);
+    let _ = writeln!(b, "bold {}", fd.bold);
+    let _ = writeln!(b, "hormetrics {}", fd.hor_metrics_count);
+    let _ = writeln!(b, "glyphcount {}", fd.glyph_count);
+    let _ = write!(b, "widths {}", fd.glyph_widths.len());
+    for w in &fd.glyph_widths {
+        let _ = write!(b, " {w}");
+    }
+    let _ = writeln!(b);
+    let _ = writeln!(b, "chars {}", fd.chars.len());
+    for (c, g) in &fd.chars {
+        let _ = writeln!(b, "c {c:x} {g}");
+    }
+    let _ = writeln!(b, "tounicode {}", fd.to_unicode.len());
+    for (g, c) in &fd.to_unicode {
+        let _ = writeln!(b, "u {g} {c:x}");
+    }
+    let _ = writeln!(b, "planes {}", fd.planes.len());
+    for (p, used) in &fd.planes {
+        let _ = writeln!(b, "p {p} {used}");
+    }
+    let _ = writeln!(b, "file {}", hs(file));
+    let count = u16::from_be_bytes([file[4], file[5]]);
+    let entries = &file[12..];
+    for e in entries.chunks_exact(16).take(usize::from(count)) {
+        let tag = String::from_utf8_lossy(&e[..4]);
+        let checksum = u32::from_be_bytes([e[4], e[5], e[6], e[7]]);
+        let length = u32::from_be_bytes([e[12], e[13], e[14], e[15]]);
+        let _ = writeln!(b, "table {tag} {checksum:08x} {length}");
     }
     b
 }

@@ -13,8 +13,8 @@
 //! Not ported: sanitising the PostScript name (the name of Roboto is fixed and a test pins it),
 //! gob, directories, collections and `cloneTTFLight`.
 //!
-//! The module is public only for the parity oracle and the fuzz crate; [`roboto`] is the one
-//! function they call.
+//! The module is public only for the parity oracle; [`roboto`] is the one
+//! function it calls.
 
 use crate::error::Error;
 use crate::write::check;
@@ -83,7 +83,7 @@ pub(crate) struct Installed {
 /// `validateDecodedFontFile`: the font file has a valid header and table directory.
 fn validate_decoded_font_file(bb: &[u8]) -> Result<(), Error> {
     if bb.is_empty() {
-        return bad_data("missing font data");
+        return Err(Error::Corrupt("missing font data".into()));
     }
     let size = bb.len() as i64;
     let header = read_font_header(bb, 0, size);
@@ -108,7 +108,8 @@ fn validate_decoded_ttf(
 
 /// `r` with `font {font_name}: {what}` in front of its error.
 fn in_font<T>(r: Result<T, Error>, font_name: &str, what: &str) -> Result<T, Error> {
-    r.map_err(|e| e.context(format!("font {font_name}: {what}")))
+    let msg = format!("font {font_name}: {what}");
+    r.map_err(|e| e.context(msg))
 }
 
 /// `installFontFromBytes`, in memory: parses `bb`, builds the font file, and validates both what
@@ -152,7 +153,7 @@ pub(crate) fn repository() -> Option<&'static Repository> {
 }
 
 /// The metrics and the installed font file of Roboto Regular, or `None` if it did not install.
-/// For the parity oracle and the fuzz crate; not part of the API.
+/// For the parity oracle; not part of the API.
 #[doc(hidden)]
 pub fn roboto() -> Option<(&'static TTFLight, &'static [u8])> {
     let font = repository()?.user_font(ROBOTO)?;
@@ -212,7 +213,8 @@ mod tests {
             let padded = (*length as usize).div_ceil(4) * 4;
             assert_eq!(start % 4, 0, "{tag}");
             let data = &file[start..start + padded];
-            assert_eq!(*checksum, calc_table_checksum(tag.as_bytes(), data), "{tag}");
+            let sum = calc_table_checksum(tag.as_bytes(), data);
+            assert_eq!(*checksum, sum, "{tag}");
         }
         assert_eq!(dir[10].3, 54, "head length");
         assert_eq!(dir[16].3, 32, "post length");
@@ -220,12 +222,14 @@ mod tests {
 
     #[test]
     fn roboto_install_is_idempotent() {
-        let a = install_font_from_bytes(ROBOTO, ROBOTO_TTF).expect("installs");
-        let b = install_font_from_bytes(ROBOTO, ROBOTO_TTF).expect("installs");
+        let install = || install_font_from_bytes(ROBOTO, ROBOTO_TTF);
+        let a = install().expect("installs");
+        let b = install().expect("installs");
         assert_eq!(a.light, b.light);
         assert_eq!(a.font_file, b.font_file);
         // The installed file installs again to the same bytes.
-        let c = install_font_from_bytes(ROBOTO, &a.font_file).expect("reinstalls");
+        let again = install_font_from_bytes(ROBOTO, &a.font_file);
+        let c = again.expect("reinstalls");
         assert_eq!(a.font_file, c.font_file);
     }
 
@@ -239,10 +243,9 @@ mod tests {
     /// `TestInstallRejectsUnsupportedFontFormat`.
     #[test]
     fn install_rejects_cff_as_unsupported_not_invalid() {
-        let mut bb = vec![0; 12];
+        let mut bb = [0; 12];
         bb[..4].copy_from_slice(b"OTTO");
-        let err = install_font_from_bytes("cff.otf", &bb).err().map(|e| e.to_string());
-        let err = err.unwrap_or_default();
+        let err = install_error(&bb);
         assert!(err.contains("unsupported font format"), "{err}");
         assert!(!err.contains("invalid font data"), "{err}");
     }
@@ -254,9 +257,12 @@ mod tests {
         h
     }
 
+    fn message<T>(r: Result<T, Error>) -> String {
+        r.err().map(|e| e.to_string()).unwrap_or_default()
+    }
+
     fn install_error(bb: &[u8]) -> String {
-        let err = install_font_from_bytes("t.ttf", bb).err();
-        err.map(|e| e.to_string()).unwrap_or_default()
+        message(install_font_from_bytes("t.ttf", bb))
     }
 
     /// `TestInstallFontFromBytesRejectsOversizedTableWithoutPanic`.
@@ -268,7 +274,8 @@ mod tests {
         bb[20..24].copy_from_slice(&28u32.to_be_bytes());
         bb[24..28].copy_from_slice(&u32::MAX.to_be_bytes());
         let err = install_error(&bb);
-        assert!(err.contains("table name") && err.contains("exceeds the limit"), "{err}");
+        assert!(err.contains("table name"), "{err}");
+        assert!(err.contains("exceeds limit"), "{err}");
         assert!(err.ends_with("invalid font data"), "{err}");
     }
 
@@ -299,19 +306,21 @@ mod tests {
     #[test]
     fn allocation_limits_reject_before_allocation() {
         let h = header(MAX_FONT_TABLE_COUNT as u16 + 1);
-        let err = read_font_header(&h, 0, h.len() as i64).err();
-        assert!(err.is_some_and(|e| e.to_string().contains("table count")));
+        let err = message(read_font_header(&h, 0, h.len() as i64));
+        assert!(err.contains("table count"), "{err}");
 
         let h = header(1);
-        let err = read_font_header(&h, 0, MAX_FONT_FILE_SIZE as i64 + 1).err();
-        assert!(err.is_some_and(|e| e.to_string().contains("font size")));
+        let size = MAX_FONT_FILE_SIZE as i64 + 1;
+        let err = message(read_font_header(&h, 0, size));
+        assert!(err.contains("font size"), "{err}");
 
         let mut bb = header(1);
         bb.resize(28, 0);
         bb[12..16].copy_from_slice(b"name");
         bb[20..24].copy_from_slice(&28u32.to_be_bytes());
-        bb[24..28].copy_from_slice(&(MAX_FONT_TABLE_SIZE + 1).to_be_bytes());
-        assert!(install_error(&bb).contains("exceeds the limit"));
+        let over = (MAX_FONT_TABLE_SIZE + 1).to_be_bytes();
+        bb[24..28].copy_from_slice(&over);
+        assert!(install_error(&bb).contains("exceeds limit"));
 
         let mut dir = header(3);
         dir.resize(12 + 3 * 16, 0);
@@ -319,29 +328,32 @@ mod tests {
             let at = 12 + i * 16;
             dir[at..at + 4].copy_from_slice(tag);
             dir[at + 8..at + 12].copy_from_slice(&60u32.to_be_bytes());
-            dir[at + 12..at + 16].copy_from_slice(&MAX_FONT_TABLE_SIZE.to_be_bytes());
+            let max = MAX_FONT_TABLE_SIZE.to_be_bytes();
+            dir[at + 12..at + 16].copy_from_slice(&max);
         }
-        let err = header_and_tables(&dir, 0, MAX_FONT_FILE_SIZE as i64).err();
-        assert!(err.is_some_and(|e| e.to_string().contains("table data size")));
+        let size = MAX_FONT_FILE_SIZE as i64;
+        let err = message(header_and_tables(&dir, 0, size));
+        assert!(err.contains("table data size"), "{err}");
     }
 
     /// `TestValidateDecodedFontFileStructure`: a font file needs a header and a table directory
     /// that fit in it.
     #[test]
     fn validate_decoded_font_file_structure() {
-        let err = validate_decoded_font_file(&[]).err().map(|e| e.to_string());
-        assert!(err.is_some_and(|e| e.contains("missing font data")));
+        let err = message(validate_decoded_font_file(&[]));
+        assert_eq!(err, "missing font data");
 
-        let err = validate_decoded_font_file(&header(1)).err().map(|e| e.to_string());
-        assert!(err.is_some_and(|e| e.contains("table directory")));
+        let err = message(validate_decoded_font_file(&header(1)));
+        assert!(err.contains("table directory"), "{err}");
 
         let mut bb = header(1);
         bb.resize(28, 0);
         bb[12..16].copy_from_slice(b"head");
         bb[20..24].copy_from_slice(&28u32.to_be_bytes());
-        bb[24..28].copy_from_slice(&(MAX_FONT_TABLE_SIZE + 1).to_be_bytes());
-        let err = validate_decoded_font_file(&bb).err().map(|e| e.to_string());
-        assert!(err.is_some_and(|e| e.contains("exceeds the limit")));
+        let over = (MAX_FONT_TABLE_SIZE + 1).to_be_bytes();
+        bb[24..28].copy_from_slice(&over);
+        let err = message(validate_decoded_font_file(&bb));
+        assert!(err.contains("exceeds limit"), "{err}");
 
         let (_, file) = roboto().expect("Roboto installs");
         assert!(validate_decoded_font_file(file).is_ok());

@@ -149,6 +149,12 @@ can exceed `max_alloc` by up to 3 times the parse charge of the objects on the l
 chain a pass follows (bounded by `max_recursion_depth` per recursion family). Charging that
 exactly needs per-frame `Held`s (see "Open").
 
+## Embedded font
+
+The TTF parse and install path (`src/font`) has constant caps, as in Go: 256 MiB per font file,
+128 MiB per table and 1024 tables. Its only input is the embedded Roboto, installed once per
+process, so it is not part of `Limits` and nothing is charged to a document's ledger.
+
 ## Cancellation
 
 A call that can run long takes `cancel: &AtomicBool` (the `context.Context` of Go) and checks it

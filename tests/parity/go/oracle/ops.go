@@ -1,19 +1,26 @@
 // The operations of the second half of the parity harness (docs/design.md section 12, WP 27):
-// images, validate, rvo, formexport, formfill, propsadd, props, write, writeopt, and the input-independent build op.
+// images, validate, rvo, formexport, formfill, propsadd, props, write, writeopt, and the
+// input-independent build and fontinstall ops.
 // examples/oracle.rs has the same operations, file names and formats.
 package main
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
+	"math"
+	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/dobbo-ca/pdf-go/pkg/api"
+	"github.com/dobbo-ca/pdf-go/pkg/font"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/form"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/model"
@@ -707,4 +714,86 @@ func textOrErr(s string, err error) string {
 		return "err " + classify(err)
 	}
 	return "ok " + hx([]byte(s))
+}
+
+// ---------------------------------------------------------------------------------------------
+// fontinstall
+
+// fontInstall installs the embedded Roboto as pdf-go does (InitializeConfiguration on an empty
+// directory) and dumps it. It needs no input; it writes `_font.g.txt`.
+func fontInstall(out string) {
+	const name, c = "_font", "g"
+	result(out, name, c, "fontinstall", "out", func() ([]byte, error) {
+		root, err := os.MkdirTemp("", "oracle-font")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(root)
+		conf, _, err := model.InitializeConfiguration(root)
+		if err != nil {
+			return nil, err
+		}
+		dir, ok := conf.UserFontStore()
+		if !ok {
+			return nil, fmt.Errorf("fontinstall: no user font store")
+		}
+		repo := font.RepositoryForDir(dir)
+		fd, ok, err := repo.UserFont(context.Background(), "Roboto-Regular")
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("fontinstall: Roboto did not install")
+		}
+		bb, err := repo.Read(context.Background(), "Roboto-Regular")
+		if err != nil {
+			return nil, err
+		}
+		return fontDump(fd, bb), nil
+	})
+	flush(out, name, c)
+}
+
+// fontDump is the metrics of the installed font, then the length and hash of its font file and
+// the tag, checksum and length of each entry of its table directory. Floats are their IEEE bits.
+func fontDump(fd font.TTFLight, bb []byte) []byte {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "name %s\nprotected %t\nunitsperem %d\n", fd.PostscriptName, fd.Protected, fd.UnitsPerEm)
+	fmt.Fprintf(&b, "ascent %d\ndescent %d\ncapheight %d\n", fd.Ascent, fd.Descent, fd.CapHeight)
+	fmt.Fprintf(&b, "firstchar %d\nlastchar %d\n", fd.FirstChar, fd.LastChar)
+	u := fd.UnicodeRange
+	fmt.Fprintf(&b, "unicoderange %d %d %d %d\n", u[0], u[1], u[2], u[3])
+	fmt.Fprintf(&b, "bbox %016x %016x %016x %016x\n", math.Float64bits(fd.LLx), math.Float64bits(fd.LLy), math.Float64bits(fd.URx), math.Float64bits(fd.URy))
+	fmt.Fprintf(&b, "italic %016x\n", math.Float64bits(fd.ItalicAngle))
+	fmt.Fprintf(&b, "fixedpitch %t\nbold %t\n", fd.FixedPitch, fd.Bold)
+	fmt.Fprintf(&b, "hormetrics %d\nglyphcount %d\n", fd.HorMetricsCount, fd.GlyphCount)
+	fmt.Fprintf(&b, "widths %d", len(fd.GlyphWidths))
+	for _, w := range fd.GlyphWidths {
+		fmt.Fprintf(&b, " %d", w)
+	}
+	b.WriteByte('\n')
+	fmt.Fprintf(&b, "chars %d\n", len(fd.Chars))
+	for _, c := range slices.Sorted(maps.Keys(fd.Chars)) {
+		fmt.Fprintf(&b, "c %x %d\n", c, fd.Chars[c])
+	}
+	fmt.Fprintf(&b, "tounicode %d\n", len(fd.ToUnicode))
+	for _, g := range slices.Sorted(maps.Keys(fd.ToUnicode)) {
+		fmt.Fprintf(&b, "u %d %x\n", g, fd.ToUnicode[g])
+	}
+	fmt.Fprintf(&b, "planes %d\n", len(fd.Planes))
+	for _, p := range slices.Sorted(maps.Keys(fd.Planes)) {
+		fmt.Fprintf(&b, "p %d %t\n", p, fd.Planes[p])
+	}
+	fmt.Fprintf(&b, "file %s\n", hs(bb))
+	if len(bb) >= 12 {
+		entries := bb[12:]
+		for range binary.BigEndian.Uint16(bb[4:]) {
+			if len(entries) < 16 {
+				break
+			}
+			fmt.Fprintf(&b, "table %s %08x %d\n", entries[:4], binary.BigEndian.Uint32(entries[4:]), binary.BigEndian.Uint32(entries[12:]))
+			entries = entries[16:]
+		}
+	}
+	return b.Bytes()
 }
