@@ -130,7 +130,7 @@ tests/parity/{go/{upstream,patches,oracle},diff.sh,bench.sh}  tests/data/  tests
 Dependencies:
 
 - `deflate` (git, rev `211232f521f4378efd74f224df2fc05213cec94a`). It only decodes; the encoder is in-crate (section 11).
-- `jpeg` (git, rev `c0cf0fcc3a5c4284bf09615cea44660247f07e99`), for the decoded image types and the test encoder (section 11).
+- `jpeg` (git, rev `cf437ee624d3d06edc31d43733e0bde0f3685e96`), for the decoded image types and the test encoder (section 11).
 - `rayon = "=1.12.0"` for the pool, as tiff-rs uses. Justified in docs/threading.md.
 
 There are no other dependencies.

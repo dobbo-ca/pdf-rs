@@ -92,7 +92,7 @@ dependencies = [
 [[package]]
 name = "jpeg"
 version = "0.1.0"
-source = "git+https://github.com/dobbo-ca/jpeg-rs?rev=c0cf0fcc3a5c4284bf09615cea44660247f07e99#c0cf0fcc3a5c4284bf09615cea44660247f07e99"
+source = "git+https://github.com/dobbo-ca/jpeg-rs?rev=cf437ee624d3d06edc31d43733e0bde0f3685e96#cf437ee624d3d06edc31d43733e0bde0f3685e96"
 dependencies = [
  "rayon",
 ]
