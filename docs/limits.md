@@ -160,6 +160,9 @@ are sized by its glyph count, which validation bounds by 65535; the ToUnicode CM
 decoded within `max_decode_bytes`, and a line of it is at most 64 KiB. New streams, the `W` array
 and the used glyphs are charged to the document's ledger.
 
+Form fill (`src/form`) holds one appearance stream to 16 MiB. The NFC pass of right-to-left text
+reads a text that `prep_bytes` has bounded, and its output is at most a few times as long.
+
 ## Cancellation
 
 A call that can run long takes `cancel: &AtomicBool` (the `context.Context` of Go) and checks it

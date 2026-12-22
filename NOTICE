@@ -159,10 +159,16 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/form/field.rs             pkg/pdfcpu/form/form.go (the helpers export uses),
                                   primitives/pdf.go (FieldFlags)
     src/form/date.rs              pkg/pdfcpu/primitives/date.go (:28-100)
-    src/form/fill.rs              pkg/pdfcpu/form/fill.go (:463-515 FillDetails, :517-776, :1170-1230,
+    src/form/fill.rs              pkg/pdfcpu/form/fill.go (:463-515 FillDetails, :517-776, :998-1230,
                                   :1300-1385), export.go (:156-227), form.go (:2015, :2193, :2204),
                                   primitives/checkBox.go (:761 CalcCheckBoxASNames),
                                   pkg/api/form.go (:577 dropFormRights)
+    src/form/da.rs                pkg/pdfcpu/primitives/font.go, simpleFontEncoding.go,
+                                  textField.go (locateDA, fontAttrs, hasUTF), form/fill.go
+                                  (setupFillFonts)
+    src/form/ap_text.rs           pkg/pdfcpu/primitives/textField.go (the appearance streams),
+                                  dateField.go, listBox.go (NewForm, updateForm),
+                                  textField_test.go
     src/form/tests.rs             pkg/pdfcpu/form/export_annots_test.go, button_kind_test.go,
                                   form_test.go (export cases), pkg/api/test/form_test.go (:179-183)
     src/form/fill_tests.rs        pkg/pdfcpu/form/fill_test.go (radio, lookup and error context cases),
@@ -333,6 +339,10 @@ golang.org/x/image/ccitt at x/image v0.47.0, which carries the licence above.
 
 src/validate/file_spec.rs (added by the file specification package) ports url.ParseRequestURI
 (net/url/url.go, net/netip/netip.go parseIPv6) of Go 1.27, which carries the licence above.
+
+src/form/nfc.rs and src/form/nfc_tables.rs port golang.org/x/text/unicode/norm (the NFC
+algorithm and the tables of tables17.0.0.go) at x/text v0.43.0, which carries the licence
+above. Its LICENSE and PATENTS files are kept at tests/parity/go/deps/x-text.
 
 Adobe Core 14 AFM font metrics
 

@@ -14,6 +14,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -90,7 +91,7 @@ func moreOps(out, name string, data []byte, c cfg) {
 		result(out, name, c.name, "formfill", "dump", func() ([]byte, error) {
 			conf := newConf(c.lim)
 			conf.Cmd = model.FILLFORMFIELDS
-			return opFormFill(data, conf, formFillSide)
+			return opFormFill(data, withFontStore(conf), formFillSide)
 		})
 	}
 	result(out, name, c.name, "propsadd", "dump", func() ([]byte, error) {
@@ -182,6 +183,10 @@ func dumpFormExport(ctx *model.Context) ([]byte, error) {
 // formFillSide is the `.fill` sidecar of the input that run is on, nil if it has none.
 var formFillSide []byte
 
+// fontStoreConf is a configuration whose user font store has the embedded Roboto, in a directory
+// that run makes.
+var fontStoreConf *model.Configuration
+
 // The most fields and the deepest field tree that the formfill dump follows
 // (examples/oracle.rs has the same constants).
 const (
@@ -190,9 +195,9 @@ const (
 )
 
 // opFormFill is the sequence of a caller on the form of the input, with the sidecar of the input
-// (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`) and `radio` (the
-// option) are used): the form is read with FILLFORMFIELDS and exported, the values of its check
-// boxes and radio button groups are set from the sidecar by field name (the other kinds are
+// (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`), `radio` (the
+// option), `text` and `date` are used): the form is read with FILLFORMFIELDS and exported, the
+// values of those fields are set from the sidecar by field name (the combo and list boxes are
 // dropped: the Rust fill does not fill them yet), then RemoveSignature, the removal of Perms and
 // XFA with the form as the direct AcroForm, FillForm, ValidateContext and WriteContext, and the
 // dump is of a read of the output. `refused` is a document without fields.
@@ -209,7 +214,7 @@ func opFormFill(data []byte, conf *model.Configuration, side []byte) ([]byte, er
 		return []byte("refused\n"), nil
 	}
 	f := fg.Forms[0]
-	f.TextFields, f.DateFields, f.ComboBoxes, f.ListBoxes = nil, nil, nil, nil
+	f.ComboBoxes, f.ListBoxes = nil, nil
 	for _, line := range strings.Split(string(side), "\n") {
 		p := strings.SplitN(line, "\t", 3)
 		if len(p) != 3 {
@@ -226,6 +231,18 @@ func opFormFill(data []byte, conf *model.Configuration, side []byte) ([]byte, er
 			for _, rb := range f.RadioButtonGroups {
 				if rb.Name == p[1] {
 					rb.Value = p[2]
+				}
+			}
+		case "text":
+			for _, tf := range f.TextFields {
+				if tf.Name == p[1] {
+					tf.Value = p[2]
+				}
+			}
+		case "date":
+			for _, df := range f.DateFields {
+				if df.Name == p[1] {
+					df.Value = p[2]
 				}
 			}
 		}
@@ -332,12 +349,145 @@ func collectFields(t *model.XRefTable, o types.Object, prefix string, inh [5]str
 	return nil
 }
 
+// withFontStore is conf with the user font store of fontStoreConf, so that a fill has Roboto, as
+// pdf-rs embeds it: the exported fields of conf replace the ones of a copy of fontStoreConf.
+func withFontStore(conf *model.Configuration) *model.Configuration {
+	c := *fontStoreConf
+	src, dst := reflect.ValueOf(conf).Elem(), reflect.ValueOf(&c).Elem()
+	for i := range src.NumField() {
+		if src.Type().Field(i).IsExported() {
+			dst.Field(i).Set(src.Field(i))
+		}
+	}
+	return &c
+}
+
+// subStream is the stream of the entry key of d, decoded, nil if there is none.
+func subStream(t *model.XRefTable, d types.Dict, key string) (*types.StreamDict, error) {
+	o, found := d.Find(key)
+	if !found || o == nil {
+		return nil, nil
+	}
+	sd, _, err := t.DereferenceStreamDict(o)
+	if err != nil || sd == nil {
+		return nil, err
+	}
+	if err := sd.Decode(); err != nil {
+		return nil, err
+	}
+	return sd, nil
+}
+
+// fixedPrefix is b with the random prefix of every Roboto subset replaced.
+func fixedPrefix(b []byte) []byte {
+	return subsetPrefix.ReplaceAll(b, []byte("ABCDEF+Roboto"))
+}
+
+// apDump is what a widget shows: ` ap <BBox> <content>` of its normal appearance stream and, per
+// font of the stream's resources in name order, ` font <name> <Subtype> <BaseFont>`, for a Type0
+// font followed by its ToUnicode, W, CIDSet, FontFile2 and Length1, the random subset prefix
+// replaced. Length1 is the length of the font file: pdf-go keeps the old value when it updates an
+// embedded font; pdf-rs writes the right one. A widget whose normal appearance is not a stream
+// has nothing.
+func apDump(t *model.XRefTable, widget types.Dict) (string, error) {
+	ap, err := t.DereferenceDict(widget["AP"])
+	if err != nil || ap == nil {
+		return "", err
+	}
+	o, err := t.Dereference(ap["N"])
+	if err != nil {
+		return "", err
+	}
+	sd, ok := o.(types.StreamDict)
+	if !ok {
+		return "", nil
+	}
+	if err := sd.Decode(); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, " ap %s %s", entryHex(sd.Dict, "BBox"), hs(sd.Content))
+	resources, err := t.DereferenceDict(sd.Dict["Resources"])
+	if err != nil {
+		return "", err
+	}
+	fonts, err := t.DereferenceDict(resources["Font"])
+	if err != nil {
+		return "", err
+	}
+	for _, name := range slices.Sorted(maps.Keys(fonts)) {
+		fnt, err := t.DereferenceDict(fonts[name])
+		if err != nil {
+			return "", err
+		}
+		if fnt == nil {
+			continue
+		}
+		var subtype, base string
+		if s := fnt.NameEntry("Subtype"); s != nil {
+			subtype = *s
+		}
+		if s := fnt.NameEntry("BaseFont"); s != nil {
+			base = *s
+		}
+		fmt.Fprintf(&b, " font %s %s %s", hx([]byte(name)), hx([]byte(subtype)), hx(fixedPrefix([]byte(base))))
+		if subtype != "Type0" {
+			continue
+		}
+		cmap, err := subStream(t, fnt, "ToUnicode")
+		if err != nil {
+			return "", err
+		}
+		if cmap != nil {
+			fmt.Fprintf(&b, " tounicode %s", hs(fixedPrefix(cmap.Content)))
+		}
+		descendants, err := t.DereferenceArray(fnt["DescendantFonts"])
+		if err != nil {
+			return "", err
+		}
+		var cid types.Dict
+		if len(descendants) > 0 {
+			if cid, err = t.DereferenceDict(descendants[0]); err != nil {
+				return "", err
+			}
+		}
+		if w, found := cid.Find("W"); found {
+			o, err := t.Dereference(w)
+			if err != nil {
+				return "", err
+			}
+			if o != nil {
+				fmt.Fprintf(&b, " w %s", hs([]byte(o.PDFString())))
+			}
+		}
+		fd, err := t.DereferenceDict(cid["FontDescriptor"])
+		if err != nil {
+			return "", err
+		}
+		cidSet, err := subStream(t, fd, "CIDSet")
+		if err != nil {
+			return "", err
+		}
+		if cidSet != nil {
+			fmt.Fprintf(&b, " cidset %s", hs(cidSet.Content))
+		}
+		file, err := subStream(t, fd, "FontFile2")
+		if err != nil {
+			return "", err
+		}
+		if file != nil {
+			fmt.Fprintf(&b, " fontfile %s %d", hs(file.Content), len(file.Content))
+		}
+	}
+	return b.String(), nil
+}
+
 // dumpFormFill is the dump of the filled form, read back: a line per terminal field
-// (collectFields), a line per widget of the first maxPages pages (`widget <page> <Rect> <AS>`),
-// and the state of the catalog (`acroform`): whether AcroForm is a direct dictionary, and whether
-// Perms and Extensions of the catalog and XFA, SigFlags and NeedAppearances of the form are
-// present. The lines of the fields and of the widgets are sorted. examples/oracle.rs prints the
-// same lines.
+// (collectFields), a line per widget of the first maxPages pages (`widget <page> <Rect> <AS>` and
+// apDump), and the state of the catalog (`acroform`): whether AcroForm is a direct dictionary,
+// and whether Perms and Extensions of the catalog and XFA, SigFlags and NeedAppearances of the
+// form are present. The lines of the fields and of the widgets are sorted. examples/oracle.rs
+// prints the same lines.
 func dumpFormFill(ctx *model.Context) ([]byte, error) {
 	t := ctx.XRefTable
 	var top types.Array
@@ -379,7 +529,11 @@ func dumpFormFill(ctx *model.Context) ([]byte, error) {
 			if s := ad.NameEntry("Subtype"); s == nil || *s != "Widget" {
 				continue
 			}
-			widgets = append(widgets, fmt.Sprintf("widget %05d %s %s", i, entryHex(ad, "Rect"), entryHex(ad, "AS")))
+			shown, err := apDump(t, ad)
+			if err != nil {
+				return nil, err
+			}
+			widgets = append(widgets, fmt.Sprintf("widget %05d %s %s%s", i, entryHex(ad, "Rect"), entryHex(ad, "AS"), shown))
 		}
 	}
 	sort.Strings(widgets)

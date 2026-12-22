@@ -13,5 +13,10 @@ Both git dependencies are public GitHub repositories, fetched once in the `deps`
 There is no `cc`, `bindgen` or `-sys` crate, and no FFI. The separate fuzz crate (`tests/fuzz`)
 adds `libfuzzer-sys`, which the conventions allow there only.
 
+NFC (the Unicode normalization that Go applies before it reverses right-to-left text) is not a
+crate: it is ported into `src/form/nfc.rs` and `src/form/nfc_tables.rs` from
+golang.org/x/text/unicode/norm v0.43.0, BSD-3-Clause (NOTICE). Accepted in review: 2760 lines, of
+which 2148 are converted tables.
+
 The Go side of the parity harness has no private imports: pdf-go's non-test sources and the public
 modules they build with are vendored under `tests/parity/go` ([parity.md](parity.md)).

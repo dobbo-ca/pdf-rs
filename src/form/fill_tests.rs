@@ -1,4 +1,4 @@
-//! Ports of the button tests of Go's form package (fill_test.go: the radio button, lookup and
+//! Ports of the fill tests of Go's form package (fill_test.go: the radio button, lookup and
 //! error context cases; fill_checkbox_test.go; ghsa_gx4m_7r76_vpww_test.go) and of
 //! api/test/form_rights_test.go, and the tests of `CalcCheckBoxASNames`, `RemoveSignature` and
 //! `dropFormRights`.
@@ -17,9 +17,10 @@ use crate::config::{Cmd, Config};
 use crate::env::WriteEnv;
 use crate::error::Error;
 use crate::ledger::Bytes;
-use crate::model::{Context, Version, XRefTable};
+use crate::model::{Context, Entry, Version, XRefTable};
 use crate::object::string::encode_name;
-use crate::object::{Dict, Object};
+use crate::object::{Dict, Object, Ref};
+use crate::write::RedundantObjs;
 use std::sync::atomic::AtomicBool;
 
 /// A context around the table `x`.
@@ -414,13 +415,14 @@ fn fill_locks_and_unlocks() {
     assert_eq!(flags_of(&mut ctx.xref, 10), Some(0));
 }
 
-/// A pushbutton has no value, and a text field that the form has an entry for is not supported.
+/// A pushbutton has no value, and a combo box that the form has an entry for is not supported.
 #[test]
-fn fill_skips_pushbuttons_and_refuses_text() {
+fn fill_skips_pushbuttons_and_refuses_choices() {
     let mut x = table(&[30, 31], &[&[30, 31]]);
     let push = widget("Btn", "p", &[("Ff", Object::Integer(flags::PUSHBUTTON))]);
     put(&mut x, 30, push);
-    put(&mut x, 31, widget("Tx", "t", &[("V", Object::string("x"))]));
+    let ff = ("Ff", Object::Integer(flags::COMBO));
+    put(&mut x, 31, widget("Ch", "c", &[ff]));
     set_widgets(&mut x, 1, &[30, 31]);
     let mut ctx = context(x);
 
@@ -431,13 +433,13 @@ fn fill_skips_pushbuttons_and_refuses_text() {
     };
     assert_eq!(fill(&mut ctx, &form), Ok(false));
 
-    let text = TextField {
+    let combo = ComboBox {
         id: "31".to_string(),
         value: "y".to_string(),
-        ..TextField::default()
+        ..ComboBox::default()
     };
     let form = Form {
-        text_fields: vec![text],
+        combo_boxes: vec![combo],
         ..Form::default()
     };
     let e = fill(&mut ctx, &form).unwrap_err();
@@ -635,5 +637,219 @@ fn dropped_rights_are_not_written() {
         let has_xfa = back.xref.form.as_ref().unwrap().find(b"XFA").is_some();
         assert_eq!(has_perms, !drop_rights);
         assert_eq!(has_xfa, !drop_rights);
+    }
+}
+
+fn rect(w: i64, h: i64) -> Object {
+    Object::Array([0, 0, w, h].map(Object::Integer).to_vec())
+}
+
+/// A document with a text field (object 10, with the entries `extra`), a 100 x 20 widget of the
+/// first page, and the form font `Helv` (object 40).
+fn text_table(extra: &[(&str, Object)]) -> XRefTable {
+    let mut x = table(&[10], &[&[10]]);
+    x.table.insert(0, Entry::free_head());
+    x.size = Some(41);
+    x.header_version = Some(Version::V17);
+    let font = dict(&[
+        ("Type", Object::name("Font")),
+        ("Subtype", Object::name("Type1")),
+        ("BaseFont", Object::name("Helvetica")),
+        ("Encoding", Object::name("WinAnsiEncoding")),
+    ]);
+    put(&mut x, 40, font);
+    let fonts = dict(&[("Helv", Object::Ref(r(40)))]);
+    let resources = dict(&[("Font", Object::Dict(fonts))]);
+    let form = x.form.as_mut().unwrap();
+    form.set(b"DA", Object::string("/Helv 0 Tf 0 g"));
+    form.set(b"DR", Object::Dict(resources));
+    let mut field = widget("Tx", "t", &[("Rect", rect(100, 20))]);
+    for (k, v) in extra {
+        field.set(k.as_bytes(), v.clone());
+    }
+    put(&mut x, 10, field);
+    set_widgets(&mut x, 1, &[10]);
+    x
+}
+
+/// The form that sets the text field 10 to `value`.
+fn text(value: &str) -> Form {
+    let field = TextField {
+        id: "10".to_string(),
+        value: value.to_string(),
+        ..TextField::default()
+    };
+    Form {
+        text_fields: vec![field],
+        ..Form::default()
+    }
+}
+
+/// The form that sets the date field 10 to `value`.
+fn date(value: &str) -> Form {
+    let field = DateField {
+        id: "10".to_string(),
+        value: value.to_string(),
+        ..DateField::default()
+    };
+    Form {
+        date_fields: vec![field],
+        ..Form::default()
+    }
+}
+
+/// The normal appearance of the widget `num`: its reference, content and `Helv` or `F0` font.
+fn appearance(x: &mut XRefTable, num: i64) -> (Ref, String, Ref) {
+    let d = x.dereference_dict_ref(r(num)).unwrap().unwrap();
+    let ap = d.dict_entry(b"AP").unwrap();
+    let n = ap.indirect_ref_entry(b"N").unwrap();
+    let sd = x.dereference_stream_dict(&Object::Ref(n)).unwrap().0;
+    let sd = sd.unwrap();
+    let resources = sd.dict.dict_entry(b"Resources").unwrap();
+    let fonts = resources.dict_entry(b"Font").unwrap();
+    let font = fonts
+        .indirect_ref_entry(b"F0")
+        .or_else(|| fonts.indirect_ref_entry(b"Helv"));
+    let content = String::from_utf8_lossy(&sd.content.unwrap()).into_owned();
+    (n, content, font.unwrap())
+}
+
+/// The content of the appearance of a 100 x 20 widget that shows `s` in Helvetica.
+fn shown(s: &str) -> String {
+    format!(
+        "/Tx BMC q 1 1 98.0 18.0 re W n BT /Helv 12 Tf 0.00 0.00 0.00 RG 0.00 0.00 0.00 rg \
+         2.00 5.76 Td ({s}) Tj ET Q EMC "
+    )
+}
+
+/// A new appearance, then a new content for the same form XObject.
+#[test]
+fn fill_text_field() {
+    let mut ctx = context(text_table(&[]));
+    assert_eq!(fill(&mut ctx, &text("Hi")), Ok(true));
+    let (n, content, font) = appearance(&mut ctx.xref, 10);
+    assert_eq!((content, font), (shown("Hi"), r(40)));
+
+    assert_eq!(fill(&mut ctx, &text("Hi")), Ok(false));
+    assert_eq!(fill(&mut ctx, &text("Ho")), Ok(true));
+    assert_eq!(appearance(&mut ctx.xref, 10), (n, shown("Ho"), r(40)));
+}
+
+/// A date field; the refresh of its appearance.
+#[test]
+fn fill_date_field() {
+    let dv = ("DV", Object::string("2026-01-02"));
+    let mut ctx = context(text_table(&[dv]));
+    assert_eq!(fill(&mut ctx, &date("2026-12-31")), Ok(true));
+    let (n, content, _) = appearance(&mut ctx.xref, 10);
+    assert_eq!(content, shown("2026-12-31"));
+
+    assert_eq!(fill(&mut ctx, &date("2027-01-01")), Ok(true));
+    assert_eq!(
+        appearance(&mut ctx.xref, 10),
+        (n, shown("2027-01-01"), r(40))
+    );
+}
+
+/// Comb cells, wrapped lines, and the background and border of `MK` and `Border`.
+#[test]
+fn fill_comb_multiline_and_border() {
+    let extra = [
+        ("Ff", Object::Integer(flags::COMB)),
+        ("MaxLen", Object::Integer(4)),
+    ];
+    let mut ctx = context(text_table(&extra));
+    assert_eq!(fill(&mut ctx, &text("ab")), Ok(true));
+    let (_, content, _) = appearance(&mut ctx.xref, 10);
+    assert!(
+        content.contains("rg 0.50 5.76 Td (a) Tj 25.00 0.00 Td (b) Tj ET "),
+        "{content}"
+    );
+
+    let mut ctx = context(text_table(&[("Ff", Object::Integer(flags::MULTILINE))]));
+    assert_eq!(fill(&mut ctx, &text("a\nb")), Ok(true));
+    let (_, content, _) = appearance(&mut ctx.xref, 10);
+    assert!(
+        content.contains("rg 2.00 6.13 Td (a) Tj ET BT 2.00 -7.74 Td (b) Tj ET Q "),
+        "{content}"
+    );
+
+    let colour = |v: [i64; 3]| Object::Array(v.map(Object::Integer).to_vec());
+    let mk = dict(&[("BG", colour([1, 0, 0])), ("BC", colour([0, 0, 1]))]);
+    let extra = [("MK", Object::Dict(mk)), ("Border", colour([0, 0, 2]))];
+    let mut ctx = context(text_table(&extra));
+    assert_eq!(fill(&mut ctx, &text("a")), Ok(true));
+    let (_, content, _) = appearance(&mut ctx.xref, 10);
+    let start = "q 1.00 0.00 0.00 rg 0 0 100.00 20.00 re f \
+                 0.00 0.00 1.00 RG 2.00 w 1.00 1.00 98.00 18.00 re s Q /Tx BMC ";
+    let end = "EMC q 0.00 0.00 1.00 RG 1.00 w 1.00 1.00 98.00 18.00 re s Q ";
+    assert!(
+        content.starts_with(start) && content.ends_with(end),
+        "{content}"
+    );
+}
+
+/// Each kid of a field gets its own appearance, not the field.
+#[test]
+fn fill_text_field_kids() {
+    let mut x = text_table(&[("Kids", refs(&[21]))]);
+    let kid = dict(&[
+        ("Subtype", Object::name("Widget")),
+        ("Parent", Object::Ref(r(10))),
+        ("Rect", rect(50, 20)),
+    ]);
+    put(&mut x, 21, kid);
+    set_widgets(&mut x, 1, &[21]);
+    let mut ctx = context(x);
+
+    assert_eq!(fill(&mut ctx, &text("Hi")), Ok(true));
+    let (_, content, _) = appearance(&mut ctx.xref, 21);
+    assert!(content.contains("1 1 48.0 18.0 re W n "), "{content}");
+    let field = ctx.xref.dereference_dict_ref(r(10)).unwrap().unwrap();
+    assert!(field.find(b"AP").is_none());
+}
+
+/// `ensureUTF8FormFont`: a value that a core font cannot show is shown in the Roboto subset
+/// that optimization found.
+#[test]
+fn fill_text_field_with_the_cached_roboto() {
+    let mut x = text_table(&[]);
+    let cancel = AtomicBool::new(false);
+    let random = WriteEnv::parity().random;
+    let roboto = crate::font::dict::type0_font_dict(&mut x, "Roboto-Regular", random, &cancel);
+    let roboto = roboto.unwrap();
+    let mut ctx = context(x);
+    ctx.optimize = Some(RedundantObjs {
+        roboto_font_obj: Some(roboto.num),
+        ..RedundantObjs::default()
+    });
+
+    assert_eq!(fill(&mut ctx, &text("\u{3a9}")), Ok(true));
+    let (_, content, font) = appearance(&mut ctx.xref, 10);
+    assert!(content.contains("/F0 12 Tf "), "{content}");
+    assert_eq!(font, roboto);
+}
+
+/// `TestChildWidgetHelpersAddKidDereferenceContext` and
+/// `TestRootFillAppearanceErrorsIncludePhase`, for text and date fields.
+#[test]
+fn fill_text_and_date_errors_name_their_phase() {
+    let mut bad_rect = rect(10, 10);
+    if let Object::Array(a) = &mut bad_rect {
+        a[0] = Object::string("invalid");
+    }
+    let kids = ("Kids", Object::Array(vec![Object::Integer(1)]));
+    let cases = [
+        (kids, "kid 1: dereference"),
+        (("Rect", bad_rect), "appearance:"),
+    ];
+    for (entry, what) in cases {
+        let dv = ("DV", Object::string("2026-01-02"));
+        let dated = (vec![entry.clone(), dv], date("2026-12-31"));
+        for (extra, form) in [(vec![entry], text("new")), dated] {
+            let mut ctx = context(text_table(&extra));
+            let e = fill(&mut ctx, &form).unwrap_err().to_string();
+            assert_eq!(e.matches(what).count(), 1, "{e}");
+        }
     }
 }

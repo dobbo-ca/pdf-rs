@@ -1,15 +1,17 @@
-//! `FillForm` for the button fields of a form (Go: pkg/pdfcpu/form/fill.go: `FillDetails` (the
-//! JSON branch) :463-515, `matchingRadioButtonState` to `fillBtn` :517-776, `fillField` :1170,
-//! `fillWidgetAnnots` :1193, `FillForm` :1300 and `fillFormPages` :1357; export.go: the
+//! `FillForm` for the button, text and date fields of a form (Go: pkg/pdfcpu/form/fill.go:
+//! `FillDetails` (the JSON branch) :463-515, `matchingRadioButtonState` to `fillBtn` :517-776,
+//! `fillDateField` to `fillTx` :998-1168, `fillField` :1170, `fillWidgetAnnots` :1193,
+//! `setupFillFonts` :1258, `FillForm` :1300 and `fillFormPages` :1357; export.go: the
 //! `*ValueAndLock` lookups :156-227; form.go: `lockFormField` :2015, `unlockFormField` :2193 and
 //! `updateFieldLock` :2204; primitives/checkBox.go: `CalcCheckBoxASNames` :761;
-//! pkg/api/form.go: `dropFormRights` :577).
+//! pkg/api/form.go: `dropFormRights` :577). The appearances of text and date fields are in
+//! `ap_text.rs`, their fonts in `da.rs`.
 //!
 //! The values come from a typed [`Form`], as the JSON branch of `FillDetails` reads them from the
-//! decoded one, so there is no data format or callback. This port fills check boxes and radio
-//! button groups. A text, date, combo box or list box field that has an entry in the form is an
-//! [`Error::UnsupportedResource`]; one without an entry is left alone, as in Go. There are no
-//! fonts (`setupFillFonts`, `UpdateUserfonts`), no images and no `NeedAppearances` here.
+//! decoded one, so there is no data format or callback. This port fills check boxes, radio
+//! button groups, text fields and date fields. A combo box or list box field that has an entry
+//! in the form is an [`Error::UnsupportedResource`]; one without an entry is left alone, as in
+//! Go. There are no images and no `NeedAppearances` here.
 //!
 //! Go changes the field dictionary and the kids through the maps that it holds. Here the field
 //! dictionary is a copy that the fill changes and stores back when a field changed; a kid that is
@@ -23,6 +25,8 @@
 //! widget has one state other than `Off`.
 
 use super::Form;
+use super::ap_text::{Input, ensure_date_field_ap, ensure_text_field_ap};
+use super::da::{Fonts, setup_fill_fonts};
 use super::export::{extract_date_format, locate_apn};
 use super::field::{
     Cx, fields, flags, form_field_flags, get_v, inherited_field_flags, is_field,
@@ -31,8 +35,10 @@ use super::field::{
 use crate::annotation::AnnotationType;
 use crate::env::WriteEnv;
 use crate::error::Error;
+use crate::font::dict;
 use crate::model::{Context, XRefTable};
 use crate::object::string::decode_name;
+use crate::object::text::escaped_utf16_string;
 use crate::object::{Dict, Object, Ref};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -455,32 +461,103 @@ fn fill_btn(
     }
 }
 
-/// `fillTx` as far as the lookup of the new value: the date format and the old value are read
-/// (their errors are Go's), and a field that the form has an entry for is not supported yet.
+/// Stores the changed kid `i` of `d`: in the table if the kid is a reference, in `d` if it is a
+/// direct dictionary.
+fn set_kid(x: &mut XRefTable, d: &mut Dict, i: usize, kid: Dict) -> Result<(), Error> {
+    let target = match d.array_entry(b"Kids").and_then(|kids| kids.get(i)) {
+        Some(Object::Ref(r)) => Some(*r),
+        _ => None,
+    };
+    if let Some(r) = target {
+        if let Some(stored) = x.dereference_dict_mut(r)? {
+            *stored = kid;
+        }
+    } else if let Some(Object::Array(kids)) = d.find_mut(b"Kids")
+        && let Some(slot) = kids.get_mut(i)
+    {
+        *slot = Object::Dict(kid);
+    }
+    Ok(())
+}
+
+/// `fillTx` with `fillTextField` and `fillDateField`: sets the value of the text or date field
+/// `d` and makes or refreshes the appearances of its widgets.
 fn fill_tx(
     x: &mut XRefTable,
     cx: &Cx<'_>,
     form: &Form,
-    d: &Dict,
+    d: &mut Dict,
     id: &str,
     name: &str,
+    locked: bool,
+    ff: Option<i64>,
+    fonts: &mut Fonts,
+    ok: &mut bool,
 ) -> Result<(), Error> {
     let df = extract_date_format(x, d)?;
-    get_v(x, cx, d)?;
+    let v_old = get_v(x, cx, d)?;
 
     let ft = if df.is_some() {
         FieldType::Date
     } else {
         FieldType::Text
     };
-    if form.fill_details(id, name, ft).is_some() {
-        return Err(Error::UnsupportedResource);
+    let Some((vv, lock)) = form.fill_details(id, name, ft) else {
+        return Ok(());
+    };
+
+    if update_field_lock(x, d, locked, lock)? {
+        *ok = true;
+    }
+
+    let v_new = vv.into_iter().next().unwrap_or_default();
+    if v_new == v_old {
+        return Ok(());
+    }
+    let v = escaped_utf16_string(v_new.as_bytes())?;
+    d.set(b"V", Object::String(v));
+
+    let mut input = Input {
+        value: &v_new,
+        da: None,
+        multiline: false,
+        comb: false,
+        max_len: 0,
+    };
+    if ft == FieldType::Text {
+        input.multiline = ff.is_some_and(|f| f & flags::MULTILINE != 0);
+        input.comb = ff.is_some_and(|f| f & flags::COMB != 0);
+        let (max_len, _) = x.dereference_integer_entry(d, b"MaxLen")?;
+        input.max_len = max_len.unwrap_or(0);
+    }
+    let (da, _) = x
+        .dereference_string_entry(d, b"DA")
+        .map_err(|e| e.context("entry DA"))?;
+    input.da = da.as_deref();
+    let ensure = if ft == FieldType::Date {
+        ensure_date_field_ap
+    } else {
+        ensure_text_field_ap
+    };
+
+    let kids = kid_count(d);
+    if kids == 0 {
+        ensure(x, cx, d, &input, fonts).map_err(|e| e.context("appearance"))?;
+        *ok = true;
+        return Ok(());
+    }
+    for i in 0..kids {
+        let mut kid = kid_dict(x, d, i)?;
+        ensure(x, cx, &mut kid, &input, fonts)
+            .map_err(|e| e.context(format!("kid {}: appearance", i + 1)))?;
+        set_kid(x, d, i, kid)?;
+        *ok = true;
     }
     Ok(())
 }
 
-/// `fillCh` as far as the lookup of the new value, as [`fill_tx`]. Go keeps blank options here,
-/// which changes no error.
+/// `fillCh` as far as the lookup of the new value. Go keeps blank options here, which changes
+/// no error.
 fn fill_ch(
     x: &mut XRefTable,
     form: &Form,
@@ -513,12 +590,13 @@ fn fill_field(
     ft: &[u8],
     locked: bool,
     ff: Option<i64>,
+    fonts: &mut Fonts,
     ok: &mut bool,
 ) -> Result<(), Error> {
     match ft {
         b"Btn" => fill_btn(x, form, d, id, name, locked, ok),
         b"Ch" => fill_ch(x, form, d, id, name, ff),
-        b"Tx" => fill_tx(x, cx, form, d, id, name),
+        b"Tx" => fill_tx(x, cx, form, d, id, name, locked, ff, fonts, ok),
         _ => Ok(()),
     }
 }
@@ -541,6 +619,7 @@ fn fill_widget_annots(
     page: i64,
     count: usize,
     ok: &mut bool,
+    fonts: &mut Fonts,
 ) -> Result<(), Error> {
     for j in 0..count {
         cx.check()?;
@@ -588,8 +667,20 @@ fn fill_widget_annots(
         };
 
         let mut dirty = false;
-        fill_field(x, cx, form, &mut d, id, name, &ft, locked, ff, &mut dirty)
-            .map_err(|e| e.context(format!("field {id}")))?;
+        fill_field(
+            x,
+            cx,
+            form,
+            &mut d,
+            id,
+            name,
+            &ft,
+            locked,
+            ff,
+            fonts,
+            &mut dirty,
+        )
+        .map_err(|e| e.context(format!("field {id}")))?;
         if dirty {
             *ok = true;
             if let Some(stored) = x.dereference_dict_mut(ind_ref)? {
@@ -607,6 +698,7 @@ fn fill_form_pages(
     cx: &mut Cx<'_>,
     form: &Form,
     fields: &[Object],
+    fonts: &mut Fonts,
 ) -> Result<bool, Error> {
     let mut done = BTreeSet::new();
     let mut ok = false;
@@ -620,7 +712,7 @@ fn fill_form_pages(
         let count = annots
             .get(&AnnotationType::Widget)
             .map_or(0, |a| a.ind_refs.len());
-        fill_widget_annots(x, cx, form, fields, &mut done, page, count, &mut ok)
+        fill_widget_annots(x, cx, form, fields, &mut done, page, count, &mut ok, fonts)
             .map_err(|e| e.context(format!("page {page}")))?;
         let Some(n) = page.checked_add(1) else {
             break;
@@ -631,28 +723,32 @@ fn fill_form_pages(
     Ok(ok)
 }
 
-/// `FillForm`: sets the check boxes and radio button groups of the form of `ctx` to the values of
-/// `form`, and locks or unlocks them as `form` says. A field is found by its `id` (the object
-/// numbers of its names, joined by dots) or, if it has one, its `name`, as `export_form` gives
-/// them. Returns whether anything changed.
+/// `FillForm`: sets the check boxes, radio button groups, text fields and date fields of the form
+/// of `ctx` to the values of `form`, and locks or unlocks them as `form` says. A field is found
+/// by its `id` (the object numbers of its names, joined by dots) or, if it has one, its `name`,
+/// as `export_form` gives them. The widgets of a text or date field get an appearance stream
+/// that shows the value; a field that needs glyphs that its core font lacks is shown in Roboto.
+/// Returns whether anything changed.
 ///
 /// The document has to be read and validated, which sets the form, the page count and the
 /// widgets of the pages. A caller that wants a signed or rights-bearing document filled calls
 /// [`XRefTable::remove_signature`] and [`drop_form_rights`] first.
 ///
-/// `env` is not used yet: the fill of text fields will take its random bytes from it.
+/// `env` gives the random letters of the subset prefix of a font that the fill embeds.
 ///
 /// # Errors
 /// [`Error::Cancelled`] (checked per page and per widget), [`Error::UnsupportedResource`] for a
-/// text, date, combo box or list box field that `form` has an entry for, the errors of the
-/// lookups with the page, the field and the entry as context, the cycle and recursion errors of
-/// the field tree, [`Error::Alloc`].
+/// combo box or list box field that `form` has an entry for, the errors of the lookups and of
+/// the fonts with the page, the field and the entry as context, the cycle and recursion errors
+/// of the field tree, [`Error::Alloc`] and the ledger's.
 pub fn fill_form(
     ctx: &mut Context,
     form: &Form,
-    _env: &WriteEnv,
+    env: &WriteEnv,
     cancel: &AtomicBool,
 ) -> Result<bool, Error> {
+    let roboto = ctx.optimize.as_ref().and_then(|o| o.roboto_font_obj);
+    let mut fonts = Fonts::new(roboto, env.random);
     let x = &mut ctx.xref;
     let mut cx = Cx::new(x.mem(), cancel);
     cx.check()?;
@@ -660,7 +756,11 @@ pub fn fill_form(
     let fields = fields(x).map_err(|e| e.context("AcroForm Fields"))?;
     cx.check()?;
 
-    let ok = fill_form_pages(x, &mut cx, form, &fields)?;
+    setup_fill_fonts(x, &cx, &mut fonts).map_err(|e| e.context("form fonts: setup"))?;
+    cx.check()?;
+
+    let ok = fill_form_pages(x, &mut cx, form, &fields, &mut fonts)?;
+    dict::update_userfonts(x, &fonts.used, cancel).map_err(|e| e.context("form fonts: update"))?;
     cx.check()?;
     Ok(ok)
 }

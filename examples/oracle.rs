@@ -872,10 +872,10 @@ const MAX_DUMP_FIELDS: usize = 4096;
 const MAX_DUMP_DEPTH: usize = 32;
 
 /// `formfill`: the sequence of a caller on the form of the input, with the `.fill` sidecar of the
-/// input (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`) and
-/// `radio` (the option) are used). The form is read with `FillFormFields` and exported, the
-/// values of its check boxes and radio button groups are set from the sidecar by field name
-/// (the other kinds are dropped, as `fill_form` does not fill them yet), then `remove_signature`,
+/// input (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`), `radio`
+/// (the option), `text` and `date` are used). The form is read with `FillFormFields` and
+/// exported, the values of those fields are set from the sidecar by field name (the combo and
+/// list boxes are dropped, as `fill_form` does not fill them yet), then `remove_signature`,
 /// `drop_form_rights`, `fill_form`, `validate_context` and `write_context`, and the dump is of a
 /// read of the output. `refused` is a document without fields.
 fn op_form_fill(
@@ -897,8 +897,6 @@ fn op_form_fill(
     if !ok {
         return Ok(b"refused\n".to_vec());
     }
-    form.text_fields.clear();
-    form.date_fields.clear();
     form.combo_boxes.clear();
     form.list_boxes.clear();
     for line in side.lines() {
@@ -918,6 +916,20 @@ fn op_form_fill(
                 for rb in &mut form.radio_button_groups {
                     if rb.name == name {
                         rb.value = value.to_string();
+                    }
+                }
+            }
+            "text" => {
+                for tf in &mut form.text_fields {
+                    if tf.name == name {
+                        tf.value = value.to_string();
+                    }
+                }
+            }
+            "date" => {
+                for df in &mut form.date_fields {
+                    if df.name == name {
+                        df.value = value.to_string();
                     }
                 }
             }
@@ -1008,11 +1020,105 @@ fn collect_fields(
     Ok(())
 }
 
+/// The dictionary of the entry `key` of `d`, dereferenced.
+fn sub_dict(x: &mut XRefTable, d: &Dict, key: &[u8]) -> Result<Option<Dict>, Error> {
+    match d.find(key) {
+        Some(o) => Ok(x.dereference_dict(o)?.cloned()),
+        None => Ok(None),
+    }
+}
+
+/// The stream of the entry `key` of `d`, decoded.
+fn sub_stream(
+    x: &mut XRefTable,
+    d: &Dict,
+    key: &[u8],
+    cancel: &AtomicBool,
+) -> Result<Option<StreamDict>, Error> {
+    let Some(o) = d.find(key) else {
+        return Ok(None);
+    };
+    let (Some(mut sd), _) = x.dereference_stream_dict(o)? else {
+        return Ok(None);
+    };
+    sd.decode_with_limit(pdf::filter::DEFAULT_MAX_DECODE_BYTES, x.mem(), cancel)?;
+    Ok(Some(sd))
+}
+
+/// `b` with the random prefix of every Roboto subset (`[A-Z]{6}+Roboto`) replaced.
+fn fixed_prefix(b: &[u8]) -> Vec<u8> {
+    let mut b = b.to_vec();
+    for i in 0..b.len().saturating_sub(12) {
+        if b[i..i + 6].iter().all(u8::is_ascii_uppercase) && b[i + 6..].starts_with(b"+Roboto") {
+            b[i..i + 6].copy_from_slice(b"ABCDEF");
+        }
+    }
+    b
+}
+
+/// What a widget shows: ` ap <BBox> <content>` of its normal appearance stream and, per font of
+/// the stream's resources in name order, ` font <name> <Subtype> <BaseFont>`, for a Type0 font
+/// followed by its `ToUnicode`, `W`, `CIDSet`, `FontFile2` and `Length1`, the random subset
+/// prefix replaced. A widget whose normal appearance is not a stream has nothing.
+fn ap_dump(x: &mut XRefTable, widget: &Dict, cancel: &AtomicBool) -> Result<String, Error> {
+    let Some(ap) = sub_dict(x, widget, b"AP")? else {
+        return Ok(String::new());
+    };
+    let Some(n) = ap.find(b"N") else {
+        return Ok(String::new());
+    };
+    let Object::Stream(mut sd) = x.dereference(n)?.clone() else {
+        return Ok(String::new());
+    };
+    sd.decode_with_limit(pdf::filter::DEFAULT_MAX_DECODE_BYTES, x.mem(), cancel)?;
+    let content = |sd: &StreamDict| hs(sd.content.as_deref().unwrap_or_default());
+    let mut s = format!(" ap {} {}", entry_hex(&sd.dict, b"BBox"), content(&sd));
+    let resources = sub_dict(x, &sd.dict, b"Resources")?.unwrap_or_default();
+    let fonts = sub_dict(x, &resources, b"Font")?.unwrap_or_default();
+    let mut fonts: Vec<_> = fonts.iter().collect();
+    fonts.sort_by_key(|(name, _)| name.to_vec());
+    for (name, o) in fonts {
+        let Some(font) = x.dereference_dict(o)?.cloned() else {
+            continue;
+        };
+        let subtype = font.name_entry(b"Subtype").unwrap_or_default();
+        let base = fixed_prefix(font.name_entry(b"BaseFont").unwrap_or_default());
+        let _ = write!(s, " font {} {} {}", hx(name), hx(subtype), hx(&base));
+        if subtype != b"Type0" {
+            continue;
+        }
+        if let Some(sd) = sub_stream(x, &font, b"ToUnicode", cancel)? {
+            let cmap = fixed_prefix(sd.content.as_deref().unwrap_or_default());
+            let _ = write!(s, " tounicode {}", hs(&cmap));
+        }
+        let descendant = match font.find(b"DescendantFonts") {
+            Some(o) => x.dereference_array(o)?.and_then(|a| a.first()).cloned(),
+            None => None,
+        };
+        let cid = match descendant {
+            Some(o) => x.dereference_dict(&o)?.cloned().unwrap_or_default(),
+            None => Dict::default(),
+        };
+        if let Some(o) = cid.find(b"W") {
+            let _ = write!(s, " w {}", hs(&x.dereference(o)?.pdf_string()));
+        }
+        let fd = sub_dict(x, &cid, b"FontDescriptor")?.unwrap_or_default();
+        if let Some(sd) = sub_stream(x, &fd, b"CIDSet", cancel)? {
+            let _ = write!(s, " cidset {}", content(&sd));
+        }
+        if let Some(sd) = sub_stream(x, &fd, b"FontFile2", cancel)? {
+            let length1 = opt(sd.dict.int_entry(b"Length1"));
+            let _ = write!(s, " fontfile {} {length1}", content(&sd));
+        }
+    }
+    Ok(s)
+}
+
 /// The dump of the filled form, read back: a line per terminal field (`collect_fields`), a line
-/// per widget of the first `MAX_PAGES` pages (`widget <page> <Rect> <AS>`), and the state of the
-/// catalog (`acroform`): whether `AcroForm` is a direct dictionary, and whether `Perms` and
-/// `Extensions` of the catalog and `XFA`, `SigFlags` and `NeedAppearances` of the form are
-/// present. The lines of the fields and of the widgets are sorted.
+/// per widget of the first `MAX_PAGES` pages (`widget <page> <Rect> <AS>` and `ap_dump`), and the
+/// state of the catalog (`acroform`): whether `AcroForm` is a direct dictionary, and whether
+/// `Perms` and `Extensions` of the catalog and `XFA`, `SigFlags` and `NeedAppearances` of the
+/// form are present. The lines of the fields and of the widgets are sorted.
 fn dump_form_fill(x: &mut XRefTable, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
     let top = x
         .form
@@ -1043,7 +1149,9 @@ fn dump_form_fill(x: &mut XRefTable, cancel: &AtomicBool) -> Result<Vec<u8>, Err
                 continue;
             }
             let (rect, state) = (entry_hex(ad, b"Rect"), entry_hex(ad, b"AS"));
-            widgets.push(format!("widget {i:05} {rect} {state}"));
+            let ad = ad.clone();
+            let shown = ap_dump(x, &ad, cancel)?;
+            widgets.push(format!("widget {i:05} {rect} {state}{shown}"));
         }
     }
     widgets.sort();

@@ -96,10 +96,10 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
   repository. There is no font directory, no gob file, no user font and no name sanitising, and
   Roboto is there under every configuration (Go has none with a stateless configuration).
 - `TTFLight` is shared by reference, so there is no clone, and its maps cannot be nil.
-- Reversing right-to-left text does not run Go's NFC pass. It accepts only ASCII, Latin-1
-  letters, Hebrew U+05D0-05EA and Arabic U+0621-064A and U+0660-0669, which NFC leaves unchanged;
-  anything else is `Error::UnsupportedResource`. It is reached only for right-to-left fill with
-  Roboto.
+- Reversing right-to-left text runs Go's NFC pass first, from a port of
+  golang.org/x/text/unicode/norm (`src/form/nfc.rs`, Unicode 17.0.0, the tables that Go 1.27
+  builds; a Go before 1.27 builds older ones). Accepted in review: 612 lines of code and tests
+  and 2148 lines of converted tables, from x/text v0.43.0, BSD-3-Clause (NOTICE).
 - `prep_bytes` and `word_wrap` refuse a text over 1 MiB (Go has no cap), and report an unknown
   font or a missing font name with the class `Corrupt`.
 - The subsetter takes the font bytes, not a font name, and refuses a rebuilt `glyf` over the
@@ -143,20 +143,31 @@ changes nothing in the read, validate and optimize passes here.
 - **Model.** `Form.Pages` and `Form.FileName` (set by other Go functions, not by the export) and
   the JSON tags are not modelled; a caller writes JSON from the fields.
 
-## Form fill (buttons and rights)
+## Form fill
 
-`src/form/fill.rs` ports `FillForm` for check boxes and radio button groups, `RemoveSignature`
-and `dropFormRights`. The text and choice fills (`fillTx`, `fillCh`) are not ported yet.
+`src/form/fill.rs` ports `FillForm` for check boxes, radio button groups, text fields and date
+fields, `RemoveSignature` and `dropFormRights`; `da.rs` and `ap_text.rs` make the fonts and the
+appearance streams. The choice fill (`fillCh`) is not ported yet.
 
 - **Typed form.** Go reads the values from JSON (`FillDetails`); `fill_form` takes the `Form` that
   `export_form` returns, so the nil guards of Go's JSON path have no counterpart. A field without
   an entry is left alone, as in Go.
-- **Text and choice fields.** A text, date, combo or list field that has an entry returns
-  `Error::UnsupportedResource`. Fonts, images and `NeedAppearances` are not ported.
+- **Choice fields.** A combo or list field that has an entry returns
+  `Error::UnsupportedResource`. Images and `NeedAppearances` are not ported.
 - **Map order.** Go picks the `CalcCheckBoxASNames` states, the radio state of `fillRadioButtons`
   and the legacy radio match in map order. Here a dictionary iterates in byte order: the greatest
   key other than `Off` for `CalcCheckBoxASNames` (default `Yes`), the first for
-  `fillRadioButtons`, the first decoded match for the legacy match.
+  `fillRadioButtons`, the first decoded match for the legacy match. A `FillFonts` key that matches
+  the font of a `DA` by prefix is the first in byte order, and the Roboto object of the document
+  that an update reuses is the one of the lowest number.
+- **The form font cache.** Go's `CacheFormFonts` writes `FormFontObjects`, which the fill never
+  reads: `ensureUTF8FormFont` reads the `FontObjects` of the optimization. So the optimization
+  keeps only the Roboto object of `FontObjects` on the context, and `cache_form_fonts` is still
+  dropped.
+- **Appearance streams.** A stream over 16 MiB is an error (Go has no cap). An existing appearance
+  is rewritten only if its filter is Flate or it has none; another filter is
+  `Error::UnsupportedFilter` (Go encodes it).
+- **Font size.** A `DA` size written as a Go hexadecimal float is an error.
 - **Aliasing.** Go changes the field dictionary in place. Here `fill_field` works on a copy and
   stores it back only if it changed; a kid that is a reference is changed in the table, a direct
   kid in the copy. A field that is its own kid does not see its own change mid-walk.
@@ -168,7 +179,8 @@ and `dropFormRights`. The text and choice fills (`fillTx`, `fillCh`) are not por
 
 ## Not ported
 
-Everything byblos never calls: the CLI, signing, filling text and choice fields, images, and creating forms (form export and button fill are ported),
+Everything byblos never calls: the CLI, signing, filling choice fields, images, and creating forms
+(form export and the button, text and date fills are ported),
 stamps and watermarks, n-up, booklets,
 merging, page edits, bookmarks, attachments, fonts beyond the embedded Roboto, creating or changing
 encryption, non-empty passwords, configuration files. [scope.md](scope.md) lists them with the

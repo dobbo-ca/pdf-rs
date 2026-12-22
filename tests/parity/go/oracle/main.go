@@ -205,6 +205,14 @@ func run(in, out string) {
 	}
 	build(out)
 	fontInstall(out)
+	fillRoot, err := os.MkdirTemp("", "oracle-fill")
+	if err != nil {
+		fatalf("%v", err)
+	}
+	defer os.RemoveAll(fillRoot)
+	if fontStoreConf, _, err = model.InitializeConfiguration(fillRoot); err != nil {
+		fatalf("%v", err)
+	}
 	ents, err := os.ReadDir(in)
 	if err != nil {
 		fatalf("%v", err)

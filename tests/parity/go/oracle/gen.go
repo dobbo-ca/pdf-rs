@@ -127,12 +127,12 @@ func gen(dataDir, outDir string) {
 
 // ---- the fill sidecar of a form sample ---------------------------------------------------
 
-// fillSidecar writes `<name>.fill` for a form sample (a file under samples/form) that has check
-// boxes or radio button groups: one line `kind<TAB>name<TAB>value` per check box (the opposite of
-// its value, `true` or `false`) and per radio button group (its last option), by field name. The
-// formfill op of both oracles reads it. A widget with more than one appearance state other than
-// Off (in its down appearance or in its normal one) makes the Go fill pick one at random, so it
-// is reported as `MULTISTATE <name>` and the generation fails.
+// fillSidecar writes `<name>.fill` for a form sample (a file under samples/form): one line
+// `kind<TAB>name<TAB>value` per check box (the opposite of its value, `true` or `false`), per
+// radio button group (its last option), per text field (`Parity ` and its name) and per date field
+// (`2000-01-02`), by field name. The formfill op of both oracles reads it. A widget with more than
+// one appearance state other than Off (in its down appearance or in its normal one) makes the Go
+// fill pick one at random, so it is reported as `MULTISTATE <name>` and the generation fails.
 func (g *generator) fillSidecar(name string, data []byte) {
 	if !strings.HasPrefix(name, "samples__form__") {
 		return
@@ -162,6 +162,16 @@ func (g *generator) fillSidecar(name string, data []byte) {
 			fmt.Fprintf(&b, "radio\t%s\t%s\n", rb.Name, rb.Options[len(rb.Options)-1])
 		}
 		multi = multiState(ctx.XRefTable, rb.ID, rb.Name) || multi
+	}
+	for _, tf := range f.TextFields {
+		if usable(tf.Name) {
+			fmt.Fprintf(&b, "text\t%s\tParity %s\n", tf.Name, tf.Name)
+		}
+	}
+	for _, df := range f.DateFields {
+		if usable(df.Name) {
+			fmt.Fprintf(&b, "date\t%s\t2000-01-02\n", df.Name)
+		}
 	}
 	if multi {
 		fatalf("MULTISTATE in %s", name)
