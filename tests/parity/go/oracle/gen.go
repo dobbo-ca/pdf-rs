@@ -523,6 +523,45 @@ func (g *generator) synth(text []byte) {
 
 	// PDF 2.0 documents with core fonts and annotations, for the write path.
 	g.pdf20()
+
+	// Forms for the form export.
+	g.forms()
+}
+
+// forms writes documents for the form export: a signature field under 33 parents (the export
+// leaves signature fields out at any depth), an indirect AcroForm, and a checkbox whose default
+// and normal appearance states differ.
+func (g *generator) forms() {
+	doc := func(catalog, annots string, rest ...string) []byte {
+		objs := []string{
+			"<< /Type /Catalog /Pages 2 0 R " + catalog + " >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [" + annots + "] >>",
+		}
+		return pdfDoc("%PDF-1.7", append(objs, rest...), "")
+	}
+	const sig = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0 0 0] /Contents <00> >>"
+	var chain []string
+	for i := 4; i < 37; i++ {
+		ft, parent := "", ""
+		if i == 4 {
+			ft = " /FT /Sig"
+		} else {
+			parent = fmt.Sprintf(" /Parent %d 0 R", i-1)
+		}
+		chain = append(chain, fmt.Sprintf("<< /T (f%d) /Kids [%d 0 R]%s%s >>", i, i+1, ft, parent))
+	}
+	chain = append(chain, "<< /Type /Annot /Subtype /Widget /Rect [0 0 100 50] /P 3 0 R /T (sig) /Parent 36 0 R /V "+sig+" >>")
+	g.emit("synth.form.sig33.pdf", doc("/AcroForm << /Fields [4 0 R] /SigFlags 1 >>", "37 0 R", chain...))
+
+	g.emit("synth.form.indirect.pdf", doc("/AcroForm 4 0 R", "5 0 R",
+		"<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) >>",
+		"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (x) /Rect [0 0 100 50] /P 3 0 R >>"))
+
+	form := "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream"
+	g.emit("synth.form.checkbox.pdf", doc("/AcroForm << /Fields [4 0 R] >>", "4 0 R",
+		"<< /Type /Annot /Subtype /Widget /FT /Btn /T (cb) /V /Yes /DV /Y /Rect [0 0 20 20] /P 3 0 R /AP << /N << /Yes 5 0 R /Off 6 0 R >> /D << /Y 5 0 R /Off 6 0 R >> >> >>",
+		form, form))
 }
 
 // objStm writes a document whose pages are in an object stream, found through an xref stream.

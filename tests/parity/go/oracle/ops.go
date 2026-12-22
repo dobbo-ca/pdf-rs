@@ -1,5 +1,5 @@
 // The operations of the second half of the parity harness (docs/design.md section 12, WP 27):
-// images, validate, rvo, propsadd, props, write, writeopt, and the input-independent build op.
+// images, validate, rvo, formexport, propsadd, props, write, writeopt, and the input-independent build op.
 // examples/oracle.rs has the same operations, file names and formats.
 package main
 
@@ -15,6 +15,7 @@ import (
 
 	"github.com/dobbo-ca/pdf-go/pkg/api"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu"
+	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/form"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/model"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/types"
 )
@@ -67,6 +68,15 @@ func moreOps(out, name string, data []byte, c cfg) {
 		}
 		return dumpRead(ctx), nil
 	})
+	result(out, name, c.name, "formexport", "dump", func() ([]byte, error) {
+		conf := newConf(c.lim)
+		conf.Cmd = model.FILLFORMFIELDS
+		ctx, err := rvo(data, conf)
+		if err != nil {
+			return nil, err
+		}
+		return dumpFormExport(ctx)
+	})
 	result(out, name, c.name, "propsadd", "dump", func() ([]byte, error) {
 		conf := newConf(c.lim)
 		conf.Cmd = model.ADDPROPERTIES
@@ -98,6 +108,59 @@ func moreOps(out, name string, data []byte, c cfg) {
 // rvo is api.ReadValidateAndOptimize (pkg/api/api.go:304).
 func rvo(data []byte, conf *model.Configuration) (*model.Context, error) {
 	return api.ReadValidateAndOptimize(context.Background(), bytes.NewReader(data), conf, nil)
+}
+
+// dumpFormExport is `ok <bool>` and one line per exported field of the first form, in the order of
+// the Go structs: the kind, then the fields hex encoded (pages comma joined, lists in brackets).
+// The options of a radio button group are sorted: Go takes the appearance states of a widget in map
+// order. examples/oracle.rs prints the same lines.
+func dumpFormExport(ctx *model.Context) ([]byte, error) {
+	fg, ok, err := form.ExportForm(context.Background(), ctx.XRefTable, "")
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "ok %t\n", ok)
+	if len(fg.Forms) == 0 {
+		return b.Bytes(), nil
+	}
+	pages := func(p []int) string {
+		s := make([]string, len(p))
+		for i, n := range p {
+			s[i] = strconv.Itoa(n)
+		}
+		return strings.Join(s, ",")
+	}
+	list := func(l []string) string {
+		s := make([]string, len(l))
+		for i, v := range l {
+			s[i] = hx([]byte(v))
+		}
+		return "[" + strings.Join(s, ",") + "]"
+	}
+	h := func(s string) string { return hx([]byte(s)) }
+	f := fg.Forms[0]
+	for _, t := range f.TextFields {
+		fmt.Fprintf(&b, "text %s %s %s %s %s %s %d %t %t\n", pages(t.Pages), h(t.ID), h(t.Name), h(t.AltName), h(t.Default), h(t.Value), t.MaxLen, t.Multiline, t.Locked)
+	}
+	for _, t := range f.DateFields {
+		fmt.Fprintf(&b, "date %s %s %s %s %s %s %s %t\n", pages(t.Pages), h(t.ID), h(t.Name), h(t.AltName), h(t.Format), h(t.Default), h(t.Value), t.Locked)
+	}
+	for _, t := range f.CheckBoxes {
+		fmt.Fprintf(&b, "check %s %s %s %s %t %t %t\n", pages(t.Pages), h(t.ID), h(t.Name), h(t.AltName), t.Default, t.Value, t.Locked)
+	}
+	for _, t := range f.RadioButtonGroups {
+		opts := append([]string(nil), t.Options...)
+		sort.Strings(opts)
+		fmt.Fprintf(&b, "radio %s %s %s %s %s %s %s %t\n", pages(t.Pages), h(t.ID), h(t.Name), h(t.AltName), list(opts), h(t.Default), h(t.Value), t.Locked)
+	}
+	for _, t := range f.ComboBoxes {
+		fmt.Fprintf(&b, "combo %s %s %s %s %t %s %s %s %t\n", pages(t.Pages), h(t.ID), h(t.Name), h(t.AltName), t.Editable, list(t.Options), h(t.Default), h(t.Value), t.Locked)
+	}
+	for _, t := range f.ListBoxes {
+		fmt.Fprintf(&b, "list %s %s %s %s %t %s %s %s %t\n", pages(t.Pages), h(t.ID), h(t.Name), h(t.AltName), t.Multi, list(t.Options), list(t.Defaults), list(t.Values), t.Locked)
+	}
+	return b.Bytes(), nil
 }
 
 // dumpRvo is the read dump of an optimized context, the keys of the name tree cache, and whether

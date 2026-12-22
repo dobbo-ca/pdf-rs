@@ -140,6 +140,19 @@ pub fn read_and_validate_with_mem(
     read_and_validate_context(data, cfg, mem, cancel)
 }
 
+/// `api.ValidateContext` (api.go:117): validates `ctx` (relaxed), for a context that was read
+/// without validation or changed since. Unlike [`read_and_validate`], the error is not wrapped.
+///
+/// # Errors
+/// [`Error::Cancelled`], and the validation errors ([`Error::Validation`], or the error of the
+/// lookup that failed) with the path of the failing entry as context.
+pub fn validate_context(ctx: &mut Context, cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    crate::validate::xref_table(ctx, cancel)
+}
+
 /// `api.OptimizeContext` (api.go:145): optimizes `ctx`.
 fn optimize_context(ctx: &mut Context, cancel: &AtomicBool) -> Result<(), Error> {
     if cancel.load(Ordering::Relaxed) {

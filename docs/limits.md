@@ -240,6 +240,10 @@ Each row gets one decision:
 | crypto/validate.rs:376, :425, :600, :650 | encryption and crypt filter dictionary copies | t |
 | object/array.rs, object/dict.rs, object/date.rs, object/text.rs, object/string.rs | constructors and conversions that build the value the caller asked for | the caller's row |
 | doc/info.rs, doc/property.rs, doc/create.rs | info and property values the caller passes in | a (caller input, not file input) |
+| form/export.rs, form/field.rs (the fields array, the field and widget dictionary copies, the parent walk copies) | one copy of one object per step of a walk that `check_recursion_depth` bounds | t |
+| form/export.rs (`FormGroup` fields and their text, the pages of a field, the `FieldInfo` of a page) | the export keeps them until it returns | b (`Cx::charge` on the export's `Held`; cancel is checked at each `contextutil.Check` site of Go) |
+| form/field.rs (`inherited_string`, the `Cow` walk) | at most one parent dictionary at a time, depth-bounded | t |
+| form/field.rs (`fully_qualified_field_name`: the joined id and name) | the strings grow by one ancestor per frame and the caller keeps them | b (checked against the ledger before each append) |
 
 ### Open
 

@@ -30,7 +30,7 @@ fn is_leap(y: i64) -> bool {
 }
 
 /// `daysIn`: the days of month `m` (1 to 12).
-fn days_in_month(y: i64, m: i64) -> i64 {
+pub(crate) fn days_in_month(y: i64, m: i64) -> i64 {
     match m {
         2 if is_leap(y) => 29,
         2 => 28,

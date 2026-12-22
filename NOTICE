@@ -151,7 +151,15 @@ Ported files (each work package adds its files here; the Go paths are relative t
                                   destination_remote.go
     src/validate/file_spec.rs     pkg/pdfcpu/validate/fileSpec.go, link_collect.go
                                   (isURLFileSpecification, isEmbeddedFileSpecification)
-    src/validate/form.rs          pkg/pdfcpu/validate/form.go, form_hierarchy.go, form_hierarchy_test.go
+    src/validate/form.rs          pkg/pdfcpu/validate/form.go, form_hierarchy.go,
+                                  form_hierarchy_test.go, model/recursion.go (FormFieldVisit)
+    src/form/mod.rs               pkg/pdfcpu/form/export.go (:45-154, the export types)
+    src/form/export.rs            pkg/pdfcpu/form/export.go (:228-889)
+    src/form/field.rs             pkg/pdfcpu/form/form.go (the helpers export uses),
+                                  primitives/pdf.go (FieldFlags)
+    src/form/date.rs              pkg/pdfcpu/primitives/date.go (:28-100)
+    src/form/tests.rs             pkg/pdfcpu/form/export_annots_test.go, button_kind_test.go,
+                                  form_test.go (export cases), pkg/api/test/form_test.go (:179-183)
     src/validate/font.rs          pkg/pdfcpu/validate/font.go, font_type1_test.go
     src/optimize/font_name.rs     pkg/pdfcpu/font/fontDict.go (Name), pkg/pdfcpu/primitives/font.go
                                   (FormFontResDict)
@@ -180,7 +188,7 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/validate/{action,destination,form,name_tree,number_tree,
                   outline,struct_tree,thread}.rs   stubs that name the Go file their package ports
     examples/oracle.rs            the parity operations of tests/parity/go/oracle (read, pages,
-                                  streams, budget, encode, images, validate, rvo, propsadd, props,
+                                  streams, budget, encode, images, validate, rvo, formexport, propsadd, props,
                                   write, writeopt, build: pkg/api/api.go ReadContext, Validate,
                                   ReadValidateAndOptimize, Properties, WriteContext,
                                   model/xreftable.go PageDict, DecodeStream, NewStreamDictForBuf,
@@ -193,7 +201,8 @@ Ported files (each work package adds its files here; the Go paths are relative t
     tests/data/*.pdf, pdf20/*, image-fixtures/test.pdf   pkg/testdata (all top-level PDFs, pdf20,
                                   image-fixtures/test.pdf), unchanged
     tests/data/samples/*          60 of the 441 PDFs of pkg/samples, every fifth one of those under
-                                  600 KB, sorted by path (docs/parity.md)
+                                  600 KB, sorted by path (docs/parity.md), and demoSinglePage/english.pdf and
+                                  ukrainian.pdf of pkg/samples/form (the form export test)
 
 Vendored for the Go side of the parity harness (docs/parity.md), each with its licence file kept:
 
@@ -222,6 +231,7 @@ The Go standard library, for the files that port or model it. These carry the Go
                       (Go 1.27.4)
     src/env.rs        time/format.go (Time.String)
     src/object/date.rs    time/format.go (Parse: skip, lookup, getnum, the four layouts), strconv.Atoi
+    src/form/date.rs      time/format.go (Parse: the layouts of primitives/date.go, getnum)
     src/object/string.rs  encoding/hex (Decode)
     src/filter/lzw.rs      internal/filter/lzw/reader.go (from compress/lzw; the licence file is kept at
                       tests/parity/go/upstream/internal/filter/lzw/LICENSE)

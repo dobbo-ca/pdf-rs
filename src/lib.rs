@@ -162,6 +162,7 @@ pub mod doc;
 pub mod env;
 pub mod error;
 pub mod filter;
+pub mod form;
 #[doc(hidden)]
 pub mod fuzz_api;
 /// The Go capacity model. Public for the `gocap` fuzz target; not part of the API.
