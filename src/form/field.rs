@@ -357,6 +357,8 @@ fn extract_strings(
     keep_blank: bool,
 ) -> Result<Vec<String>, Error> {
     let mut ss = Vec::new();
+    // Many elements can refer to one long string.
+    let mut held = x.mem().hold();
     for (i, o) in a.iter().enumerate() {
         let o = x
             .dereference(o)
@@ -377,6 +379,7 @@ fn extract_strings(
         };
         let s = s.trim();
         if !s.is_empty() || keep_blank {
+            held.grow_by((size_of::<String>() + s.len()) as u64)?;
             ss.push(s.to_string());
         }
     }
@@ -385,6 +388,16 @@ fn extract_strings(
 
 /// `parseOptions` (not required): the texts of the `Opt` array, blanks dropped.
 pub(super) fn parse_options(x: &mut XRefTable, d: &Dict) -> Result<Vec<String>, Error> {
+    parse_opt(x, d, false)
+}
+
+/// `parseChoiceOptions`: as [`parse_options`] with the blank ones, so that a selection index is
+/// the position in `Opt`.
+pub(super) fn parse_choice_options(x: &mut XRefTable, d: &Dict) -> Result<Vec<String>, Error> {
+    parse_opt(x, d, true)
+}
+
+fn parse_opt(x: &mut XRefTable, d: &Dict, keep_blank: bool) -> Result<Vec<String>, Error> {
     let Some(o) = d.find(b"Opt") else {
         return Ok(Vec::new());
     };
@@ -393,7 +406,7 @@ pub(super) fn parse_options(x: &mut XRefTable, d: &Dict) -> Result<Vec<String>, 
         .map_err(|e| e.context("entry Opt: dereference"))?
         .cloned()
         .unwrap_or_default();
-    extract_strings(x, &a, false).map_err(|e| e.context("entry Opt"))
+    extract_strings(x, &a, keep_blank).map_err(|e| e.context("entry Opt"))
 }
 
 /// `parseStringLiteralArray`: the entry `key` as a string (one text) or an array of them.

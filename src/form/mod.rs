@@ -1,7 +1,6 @@
 //! Form export and fill: the fields of the form of a document as plain values (Go:
 //! `pkg/pdfcpu/form`, export.go:45-889 and the helpers of form.go that it uses), and the fill of
-//! its check boxes, radio button groups, text fields and date fields from such values (fill.go,
-//! see [`fill_form`]).
+//! its fields from such values (fill.go, see [`fill_form`]).
 //!
 //! The model mirrors Go's export types. They have no JSON tags here: a caller that wants JSON
 //! writes it from these fields. The `Pages` and `FileName` of Go's `Form`, which the export does
@@ -10,6 +9,7 @@
 //! Dates: a text field is a [`DateField`] if its format action (`AFDate_FormatEx`) or its default
 //! value or value has one of the 24 layouts of `primitives/date.go`.
 
+mod ap_choice;
 mod ap_text;
 mod da;
 mod date;

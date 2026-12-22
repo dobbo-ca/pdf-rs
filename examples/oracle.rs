@@ -872,12 +872,13 @@ const MAX_DUMP_FIELDS: usize = 4096;
 const MAX_DUMP_DEPTH: usize = 32;
 
 /// `formfill`: the sequence of a caller on the form of the input, with the `.fill` sidecar of the
-/// input (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`), `radio`
-/// (the option), `text` and `date` are used). The form is read with `FillFormFields` and
-/// exported, the values of those fields are set from the sidecar by field name (the combo and
-/// list boxes are dropped, as `fill_form` does not fill them yet), then `remove_signature`,
-/// `drop_form_rights`, `fill_form`, `validate_context` and `write_context`, and the dump is of a
-/// read of the output. `refused` is a document without fields.
+/// input (lines `kind<TAB>name<TAB>value`: `checkbox` (`true` or `false`), `radio` (the option),
+/// `text`, `date`, `combo` (the option; the lock is toggled, as only that makes or removes the
+/// appearance of a combo box) and `list` (the options, tab separated)). The form is read with
+/// `FillFormFields` and exported, the values of the fields are set from the sidecar by field
+/// name, then `remove_signature`, `drop_form_rights`, `fill_form`, `validate_context` and
+/// `write_context`, and the dump is of a read of the output. `refused` is a document without
+/// fields.
 fn op_form_fill(
     data: &[u8],
     cfg: &Config,
@@ -897,8 +898,6 @@ fn op_form_fill(
     if !ok {
         return Ok(b"refused\n".to_vec());
     }
-    form.combo_boxes.clear();
-    form.list_boxes.clear();
     for line in side.lines() {
         let p: Vec<&str> = line.splitn(3, '\t').collect();
         let &[kind, name, value] = p.as_slice() else {
@@ -930,6 +929,21 @@ fn op_form_fill(
                 for df in &mut form.date_fields {
                     if df.name == name {
                         df.value = value.to_string();
+                    }
+                }
+            }
+            "combo" => {
+                for cb in &mut form.combo_boxes {
+                    if cb.name == name {
+                        cb.value = value.to_string();
+                        cb.locked = !cb.locked;
+                    }
+                }
+            }
+            "list" => {
+                for lb in &mut form.list_boxes {
+                    if lb.name == name {
+                        lb.values = value.split('\t').map(str::to_string).collect();
                     }
                 }
             }

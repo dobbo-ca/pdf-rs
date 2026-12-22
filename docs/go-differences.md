@@ -145,15 +145,13 @@ changes nothing in the read, validate and optimize passes here.
 
 ## Form fill
 
-`src/form/fill.rs` ports `FillForm` for check boxes, radio button groups, text fields and date
-fields, `RemoveSignature` and `dropFormRights`; `da.rs` and `ap_text.rs` make the fonts and the
-appearance streams. The choice fill (`fillCh`) is not ported yet.
+`src/form/fill.rs` ports `FillForm`, `RemoveSignature` and `dropFormRights`; `da.rs`,
+`ap_text.rs` and `ap_choice.rs` make the fonts and the appearance streams.
 
 - **Typed form.** Go reads the values from JSON (`FillDetails`); `fill_form` takes the `Form` that
   `export_form` returns, so the nil guards of Go's JSON path have no counterpart. A field without
   an entry is left alone, as in Go.
-- **Choice fields.** A combo or list field that has an entry returns
-  `Error::UnsupportedResource`. Images and `NeedAppearances` are not ported.
+- **Not filled.** Images and `NeedAppearances` are not ported.
 - **Map order.** Go picks the `CalcCheckBoxASNames` states, the radio state of `fillRadioButtons`
   and the legacy radio match in map order. Here a dictionary iterates in byte order: the greatest
   key other than `Off` for `CalcCheckBoxASNames` (default `Yes`), the first for
@@ -179,8 +177,8 @@ appearance streams. The choice fill (`fillCh`) is not ported yet.
 
 ## Not ported
 
-Everything byblos never calls: the CLI, signing, filling choice fields, images, and creating forms
-(form export and the button, text and date fills are ported),
+Everything byblos never calls: the CLI, signing, images, and creating forms
+(form export and fill are ported),
 stamps and watermarks, n-up, booklets,
 merging, page edits, bookmarks, attachments, fonts beyond the embedded Roboto, creating or changing
 encryption, non-empty passwords, configuration files. [scope.md](scope.md) lists them with the

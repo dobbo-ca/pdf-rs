@@ -1,6 +1,7 @@
 //! The appearance streams of text and date fields (Go: primitives/textField.go
 //! `NewTextField`, `renderN` and `EnsureTextFieldAP`, primitives/dateField.go the same for a
-//! date field, primitives/listBox.go `NewForm` and `updateForm`).
+//! date field, primitives/listBox.go `NewForm` and `updateForm`), and what those of the choice
+//! fields (`ap_choice.rs`) share with them.
 
 use super::da::{FontUse, Fonts, FormFont, has_utf};
 use super::field::Cx;
@@ -32,14 +33,15 @@ pub(super) struct Input<'a> {
 }
 
 /// What a widget dictionary says of its appearance.
-struct Widget {
-    width: f64,
-    height: f64,
+pub(super) struct Widget {
+    pub(super) width: f64,
+    pub(super) height: f64,
     /// `Q`: 0 left, 1 centre, 2 right.
-    align: i64,
+    pub(super) align: i64,
     background: Option<[f32; 3]>,
+    /// Black where the border width is 0.
     border: [f32; 3],
-    border_width: f64,
+    pub(super) border_width: f64,
 }
 
 /// Go's `%.*f`.
@@ -51,20 +53,20 @@ fn fixed(v: f64, precision: usize) -> String {
     }
 }
 
-fn f2(v: f64) -> String {
+pub(super) fn f2(v: f64) -> String {
     fixed(v, 2)
 }
 
 /// The three components of a colour.
-fn rgb(c: [f32; 3]) -> String {
+pub(super) fn rgb(c: [f32; 3]) -> String {
     c.map(|v| f2(f64::from(v))).join(" ")
 }
 
-fn put(buf: &mut Vec<u8>, s: &str) {
+pub(super) fn put(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
 }
 
-fn check_size(buf: &[u8]) -> Result<(), Error> {
+pub(super) fn check_size(buf: &[u8]) -> Result<(), Error> {
     if buf.len() > MAX_AP_BYTES {
         return Err(Error::Corrupt(
             "appearance stream exceeds 16 MiB".to_string(),
@@ -74,14 +76,14 @@ fn check_size(buf: &[u8]) -> Result<(), Error> {
 }
 
 /// Shows the string literal body `s` at the offset `(x, y)`.
-fn show(buf: &mut Vec<u8>, x: f64, y: f64, s: &[u8]) {
+pub(super) fn show(buf: &mut Vec<u8>, x: f64, y: f64, s: &[u8]) {
     put(buf, &format!("{} {} Td (", f2(x), f2(y)));
     buf.extend_from_slice(s);
     put(buf, ") Tj ");
 }
 
 /// Selects the font, and its colour for stroke and fill.
-fn set_font(buf: &mut Vec<u8>, f: &FormFont) {
+pub(super) fn set_font(buf: &mut Vec<u8>, f: &FormFont) {
     put(buf, "/");
     buf.extend_from_slice(&f.font.id);
     let col = rgb(f.col);
@@ -91,7 +93,7 @@ fn set_font(buf: &mut Vec<u8>, f: &FormFont) {
 
 impl Widget {
     /// The border rectangle, stroked with a line of `line_width`.
-    fn stroke(&self, buf: &mut Vec<u8>, line_width: f64) {
+    pub(super) fn stroke(&self, buf: &mut Vec<u8>, line_width: f64) {
         let bw = self.border_width;
         let (half, w, h) = (f2(bw / 2.0), f2(self.width - bw), f2(self.height - bw));
         let (col, line) = (rgb(self.border), f2(line_width));
@@ -101,9 +103,10 @@ impl Widget {
         );
     }
 
-    /// `renderBackground`.
-    fn background(&self, buf: &mut Vec<u8>) {
-        let stroke = self.border_width > 0.0;
+    /// `renderBackground`. A choice field strokes the border even if it has no width
+    /// (`always_stroke`).
+    pub(super) fn background(&self, buf: &mut Vec<u8>, always_stroke: bool) {
+        let stroke = always_stroke || self.border_width > 0.0;
         if self.background.is_none() && !stroke {
             return;
         }
@@ -119,7 +122,7 @@ impl Widget {
     }
 
     /// The border that is stroked over the text.
-    fn border(&self, buf: &mut Vec<u8>) {
+    pub(super) fn border(&self, buf: &mut Vec<u8>) {
         if self.border_width > 0.0 {
             put(buf, "q ");
             self.stroke(buf, self.border_width - 1.0);
@@ -190,9 +193,9 @@ fn widget(x: &mut XRefTable, d: &Dict, (width, height): (f64, f64)) -> Result<Wi
                 .map_err(|e| e.context("widget Border[2]"))? as i64;
         }
     }
-    // A border without a colour is not drawn.
-    if border.is_none() || border_width < 0 {
-        border_width = 0;
+    // Go's `Border.calc`: a border without a colour or a width is a black one of width 0.
+    if border.is_none() || border_width <= 0 {
+        (border, border_width) = (None, 0);
     }
     Ok(Widget {
         width,
@@ -282,7 +285,7 @@ fn render_text(
 ) -> Result<Vec<u8>, Error> {
     let context = |e: Error| e.context("text field text");
     let mut buf = Vec::new();
-    w.background(&mut buf);
+    w.background(&mut buf, false);
     if !input.multiline && f.size > w.height {
         f.size = font_size_for_line_height(&f.font.name, w.height, cx.cancel).map_err(context)?;
     }
@@ -330,7 +333,7 @@ fn render_date(
 ) -> Result<Vec<u8>, Error> {
     let context = |e: Error| e.context("date field text");
     let mut buf = Vec::new();
-    w.background(&mut buf);
+    w.background(&mut buf, false);
     put(&mut buf, "/Tx BMC q ");
     w.clip(&mut buf);
     if f.size > w.height {
@@ -500,14 +503,17 @@ pub(super) fn ensure_text_field_ap(
     update_form(x, cx, n, &content)
 }
 
-/// `EnsureDateFieldAP`: a new appearance for a widget without `AP`, else a new content for its
-/// normal one, if that is a reference.
-pub(super) fn ensure_date_field_ap(
+/// What `EnsureDateFieldAP`, `EnsureComboBoxAP` and `EnsureListBoxAP` do: a new appearance for a
+/// widget without `AP`, else a new content for its normal one, if that is a reference. `render`
+/// makes the content with the font of the `DA`.
+pub(super) fn ensure_ap(
     x: &mut XRefTable,
     cx: &Cx<'_>,
     d: &mut Dict,
-    input: &Input<'_>,
+    da: Option<&str>,
+    need_utf8: bool,
     fonts: &mut Fonts,
+    render: impl FnOnce(&mut XRefTable, &Widget, &mut FormFont) -> Result<Vec<u8>, Error>,
 ) -> Result<(), Error> {
     cx.check()?;
     let n = match d.dict_entry(b"AP") {
@@ -518,9 +524,9 @@ pub(super) fn ensure_date_field_ap(
         },
     };
     let size = rect_size(x, d)?;
-    let mut f = fonts.calc(x, cx, d, input.da, has_utf(input.value))?;
+    let mut f = fonts.calc(x, cx, d, da, need_utf8)?;
     let w = widget(x, d, size)?;
-    let content = render_date(x, cx, &w, &mut f, input.value)?;
+    let content = render(x, &w, &mut f)?;
     match n {
         Some(n) => update_form(x, cx, n, &content),
         None => {
@@ -529,6 +535,20 @@ pub(super) fn ensure_date_field_ap(
             Ok(())
         }
     }
+}
+
+/// `EnsureDateFieldAP`.
+pub(super) fn ensure_date_field_ap(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    d: &mut Dict,
+    input: &Input<'_>,
+    fonts: &mut Fonts,
+) -> Result<(), Error> {
+    let need_utf8 = has_utf(input.value);
+    ensure_ap(x, cx, d, input.da, need_utf8, fonts, |x, w, f| {
+        render_date(x, cx, w, f, input.value)
+    })
 }
 
 /// Ports of the appearance tests of Go's primitives/textField_test.go.

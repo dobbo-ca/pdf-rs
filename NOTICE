@@ -159,10 +159,12 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/form/field.rs             pkg/pdfcpu/form/form.go (the helpers export uses),
                                   primitives/pdf.go (FieldFlags)
     src/form/date.rs              pkg/pdfcpu/primitives/date.go (:28-100)
-    src/form/fill.rs              pkg/pdfcpu/form/fill.go (:463-515 FillDetails, :517-776, :998-1230,
-                                  :1300-1385), export.go (:156-227), form.go (:2015, :2193, :2204),
-                                  primitives/checkBox.go (:761 CalcCheckBoxASNames),
+    src/form/fill.rs              pkg/pdfcpu/form/fill.go (:463-515 FillDetails, :517-1230,
+                                  :1300-1385), export.go (:156-227), form.go (:1687-1731, :2015,
+                                  :2193, :2204), primitives/checkBox.go (:761 CalcCheckBoxASNames),
                                   pkg/api/form.go (:577 dropFormRights)
+    src/form/ap_choice.rs         pkg/pdfcpu/primitives/comboBox.go, listBox.go (the appearance
+                                  streams)
     src/form/da.rs                pkg/pdfcpu/primitives/font.go, simpleFontEncoding.go,
                                   textField.go (locateDA, fontAttrs, hasUTF), form/fill.go
                                   (setupFillFonts)
@@ -171,7 +173,8 @@ Ported files (each work package adds its files here; the Go paths are relative t
                                   textField_test.go
     src/form/tests.rs             pkg/pdfcpu/form/export_annots_test.go, button_kind_test.go,
                                   form_test.go (export cases), pkg/api/test/form_test.go (:179-183)
-    src/form/fill_tests.rs        pkg/pdfcpu/form/fill_test.go (radio, lookup and error context cases),
+    src/form/fill_tests.rs        pkg/pdfcpu/form/fill_test.go (radio, lookup, error context, choice
+                                  index and list box clear cases),
                                   fill_checkbox_test.go, ghsa_gx4m_7r76_vpww_test.go,
                                   pkg/api/test/form_rights_test.go
     src/validate/font.rs          pkg/pdfcpu/validate/font.go, font_type1_test.go
