@@ -538,10 +538,12 @@ pub(crate) fn load_deferred_raw(
         return Err(Error::Cancelled);
     }
     let Some(len) = sd.stream_length.filter(|&n| n > 0) else {
-        return Err(corrupt("load stream raw: stream bytes not deferred".to_string()));
+        return Err(corrupt(
+            "load stream raw: stream bytes not deferred".to_string(),
+        ));
     };
-    let mut rd = PosReader::at(src, sd.stream_offset)
-        .map_err(|e| e.context("position stream reader"))?;
+    let mut rd =
+        PosReader::at(src, sd.stream_offset).map_err(|e| e.context("position stream reader"))?;
     let file_size = to_i64(src.len());
     let available = file_size.saturating_sub(sd.stream_offset).max(0);
     let raw = read_stream_content(&mut rd, mem, len, available, max_stream_bytes)

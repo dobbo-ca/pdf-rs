@@ -101,13 +101,20 @@ fn lazy_image_streams() {
     let mut ctx = read_lazy(&pdf, &Config::default());
     let mem = ctx.xref.mem().clone();
     let baseline = mem.used();
-    assert!(baseline < total / 10, "lazy read holds {baseline} of {total} stream bytes");
+    assert!(
+        baseline < total / 10,
+        "lazy read holds {baseline} of {total} stream bytes"
+    );
 
     for (i, img) in imgs.iter().enumerate() {
         let mut sd = stream_of(&mut ctx, 5 + 3 * i as i64);
         assert!(sd.raw.is_none(), "image {i}: raw loaded by lazy read");
         api::load_stream_raw(&ctx, &mut sd, &cancel).unwrap();
-        assert_eq!(raw(&sd), Some(img.as_slice()), "image {i}: lazy bytes differ");
+        assert_eq!(
+            raw(&sd),
+            Some(img.as_slice()),
+            "image {i}: lazy bytes differ"
+        );
         assert!(mem.used() >= baseline + N as u64);
         // Loading again does nothing.
         api::load_stream_raw(&ctx, &mut sd, &cancel).unwrap();
@@ -128,7 +135,11 @@ fn lazy_image_streams_no_type() {
         let mut sd = stream_of(&mut ctx, 5 + 3 * i as i64);
         assert!(sd.raw.is_none(), "image {i} without /Type: raw loaded");
         api::load_stream_raw(&ctx, &mut sd, &never()).unwrap();
-        assert_eq!(raw(&sd), Some(img.as_slice()), "image {i}: lazy bytes differ");
+        assert_eq!(
+            raw(&sd),
+            Some(img.as_slice()),
+            "image {i}: lazy bytes differ"
+        );
     }
 }
 
@@ -144,7 +155,12 @@ fn image_pdf(dict: &str, img: &[u8], smask: Option<&[u8]>) -> Vec<u8> {
     let mut b = b"%PDF-1.4\n".to_vec();
     let mut offs = Vec::new();
     obj(&mut b, &mut offs, "<</Type/Catalog/Pages 2 0 R>>", None);
-    obj(&mut b, &mut offs, "<</Type/Pages/Count 1/Kids[3 0 R]>>", None);
+    obj(
+        &mut b,
+        &mut offs,
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        None,
+    );
     let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]\
                 /Resources<</XObject<</I 4 0 R>>>>>>";
     obj(&mut b, &mut offs, page, None);

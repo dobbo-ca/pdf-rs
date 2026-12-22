@@ -1124,7 +1124,9 @@ impl XRefTable {
             return Ok(());
         }
         let Some(src) = &self.lazy_src else {
-            return Err(Error::Corrupt("load stream raw: stream bytes not deferred".to_string()));
+            return Err(Error::Corrupt(
+                "load stream raw: stream bytes not deferred".to_string(),
+            ));
         };
         crate::read::stream::load_deferred_raw(
             &src.0,
