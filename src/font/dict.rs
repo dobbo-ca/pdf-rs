@@ -238,8 +238,8 @@ fn sub_font_file(
     check(cancel)?;
     let none = BTreeSet::new();
     let used = x.used_gids.get(font_name.as_bytes()).unwrap_or(&none);
-    let data = subset(font_name, used, x.mem(), cancel)
-        .map_err(|e| e.context("embed subset font"))?;
+    let data =
+        subset(font_name, used, x.mem(), cancel).map_err(|e| e.context("embed subset font"))?;
     let what = match r {
         Some(_) => "update subset stream",
         None => "embed subset stream",
@@ -536,8 +536,8 @@ fn merge_cmap_gids(
     x.decode_stream(&mut sd, cancel)
         .map_err(|e| e.context("decode ToUnicode CMap"))?;
     let content = sd.content.as_deref().unwrap_or_default();
-    let gids = used_gids_from_cmap(content, cancel)
-        .map_err(|e| e.context("parse ToUnicode CMap"))?;
+    let gids =
+        used_gids_from_cmap(content, cancel).map_err(|e| e.context("parse ToUnicode CMap"))?;
     let key = font_name.as_bytes();
     if !x.used_gids.contains_key(key) {
         x.held.grow_by(USED_FONT_BYTES + key.len() as u64)?;
