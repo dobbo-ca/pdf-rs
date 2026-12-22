@@ -182,13 +182,17 @@ impl Limits {
     }
 }
 
-/// `model.CommandMode`, the subset byblos reaches.
+/// `model.CommandMode`, the subset byblos reaches, and `FILLFORMFIELDS` for the form export. Of
+/// what Go ties to it (`cmdAssumingOptimization`, the permission masks of `crypto.go`) only the
+/// optimization applies here: pdf-rs always optimizes and reads with empty passwords. Like every
+/// command but `Validate`, it does not consolidate the page resources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Cmd {
     #[default]
     Validate,
     AddProperties,
     ListProperties,
+    FillFormFields,
 }
 
 /// The one configuration of a document (docs/design.md section 3). The fixed Go settings are

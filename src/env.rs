@@ -83,6 +83,17 @@ impl GoTime {
         )
     }
 
+    /// `Format("2006-01-02 15:04:05 MST")` (the creation time of a form export header): the text
+    /// of [`GoTime::go_string`] without its numeric offset.
+    pub fn zone_string(&self) -> String {
+        let s = self.go_string();
+        let mut f = s.splitn(4, ' ');
+        match (f.next(), f.next(), f.next(), f.next()) {
+            (Some(date), Some(time), Some(_), Some(zone)) => format!("{date} {time} {zone}"),
+            _ => self.go_string(),
+        }
+    }
+
     /// `types.DateString` (types/date.go:27): `D:YYYYMMDDHHmmSS+hh'mm'`.
     pub fn date_string(&self) -> String {
         let c = self.civil();
@@ -203,6 +214,15 @@ mod tests {
         assert_eq!(
             t(1_700_000_000, -480).go_string(),
             "2023-11-14 14:13:20 -0800 -0800"
+        );
+    }
+
+    #[test]
+    fn zone_string_is_the_form_header_layout() {
+        assert_eq!(t(946_684_800, 0).zone_string(), "2000-01-01 00:00:00 UTC");
+        assert_eq!(
+            t(1_700_000_000, 330).zone_string(),
+            "2023-11-15 03:43:20 +0530"
         );
     }
 

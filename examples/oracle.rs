@@ -13,7 +13,7 @@
 //! each a header line `== <op> <kind>` and the content. An operation that fails as a whole has the
 //! kind `err`, holding `Error::class()`. Raw bytes are written as `hs()`.
 //!
-//! WP 27 adds `images`, `validate`, `rvo`, `propsadd`, `props`, `write` and `writeopt`, and the
+//! WP 27 adds `images`, `validate`, `rvo`, `formexport`, `propsadd`, `props`, `write` and `writeopt`, and the
 //! input-independent `build` op (`_build.g.txt`). The write and the properties use
 //! `WriteEnv::parity()`, which the Go oracle's hooks match.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
@@ -697,6 +697,14 @@ fn more_ops(out: &Path, name: &str, data: &[u8], cn: &str, cfg: &Config) -> Resu
         pdf::api::read_and_validate(data, cfg, &cancel).map(|mut ctx| dump_read(&mut ctx, &cancel));
     put_result(out, name, cn, "rav", "dump", r)?;
 
+    let fe_cfg = Config {
+        cmd: Cmd::FillFormFields,
+        ..*cfg
+    };
+    let r = pdf::api::read_validate_and_optimize(data, &fe_cfg, &cancel)
+        .and_then(|mut ctx| dump_form_export(&mut ctx, &env, &cancel));
+    put_result(out, name, cn, "formexport", "dump", r)?;
+
     let add_cfg = Config {
         cmd: Cmd::AddProperties,
         ..*cfg
@@ -720,6 +728,119 @@ fn more_ops(out: &Path, name: &str, data: &[u8], cn: &str, cfg: &Config) -> Resu
     op_write(out, name, data, cn, cfg, "writeopt")?;
 
     op_images(out, name, data, cn, cfg)
+}
+
+/// `ok <bool>` and one line per exported field of the first form, in the order of the Go structs:
+/// the kind, then the fields hex encoded (pages comma joined, lists in brackets). The options of a
+/// radio button group are sorted, as tests/parity/go/oracle/ops.go does.
+fn dump_form_export(
+    ctx: &mut Context,
+    env: &WriteEnv,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    let (fg, ok) = pdf::form::export_form(&mut ctx.xref, "", env, cancel)?;
+    let pages = |p: &[i64]| {
+        let s: Vec<String> = p.iter().map(i64::to_string).collect();
+        s.join(",")
+    };
+    let h = |s: &str| hx(s.as_bytes());
+    let list = |l: &[String]| {
+        let s: Vec<String> = l.iter().map(|v| h(v)).collect();
+        format!("[{}]", s.join(","))
+    };
+    let mut b = format!("ok {ok}\n");
+    let Some(f) = fg.forms.first() else {
+        return Ok(b.into_bytes());
+    };
+    for t in &f.text_fields {
+        let _ = writeln!(
+            b,
+            "text {} {} {} {} {} {} {} {} {}",
+            pages(&t.pages),
+            h(&t.id),
+            h(&t.name),
+            h(&t.alt_name),
+            h(&t.default),
+            h(&t.value),
+            t.max_len,
+            t.multiline,
+            t.locked
+        );
+    }
+    for t in &f.date_fields {
+        let _ = writeln!(
+            b,
+            "date {} {} {} {} {} {} {} {}",
+            pages(&t.pages),
+            h(&t.id),
+            h(&t.name),
+            h(&t.alt_name),
+            h(&t.format),
+            h(&t.default),
+            h(&t.value),
+            t.locked
+        );
+    }
+    for t in &f.check_boxes {
+        let _ = writeln!(
+            b,
+            "check {} {} {} {} {} {} {}",
+            pages(&t.pages),
+            h(&t.id),
+            h(&t.name),
+            h(&t.alt_name),
+            t.default,
+            t.value,
+            t.locked
+        );
+    }
+    for t in &f.radio_button_groups {
+        let mut opts = t.options.clone();
+        opts.sort();
+        let _ = writeln!(
+            b,
+            "radio {} {} {} {} {} {} {} {}",
+            pages(&t.pages),
+            h(&t.id),
+            h(&t.name),
+            h(&t.alt_name),
+            list(&opts),
+            h(&t.default),
+            h(&t.value),
+            t.locked
+        );
+    }
+    for t in &f.combo_boxes {
+        let _ = writeln!(
+            b,
+            "combo {} {} {} {} {} {} {} {} {}",
+            pages(&t.pages),
+            h(&t.id),
+            h(&t.name),
+            h(&t.alt_name),
+            t.editable,
+            list(&t.options),
+            h(&t.default),
+            h(&t.value),
+            t.locked
+        );
+    }
+    for t in &f.list_boxes {
+        let _ = writeln!(
+            b,
+            "list {} {} {} {} {} {} {} {} {}",
+            pages(&t.pages),
+            h(&t.id),
+            h(&t.name),
+            h(&t.alt_name),
+            t.multi,
+            list(&t.options),
+            list(&t.defaults),
+            list(&t.values),
+            t.locked
+        );
+    }
+    Ok(b.into_bytes())
 }
 
 /// The sorted `k=v` lines of the properties, with backslash, newline and carriage return escaped.

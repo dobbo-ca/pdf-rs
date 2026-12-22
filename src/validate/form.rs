@@ -70,7 +70,7 @@ fn store_dict(x: &mut XRefTable, r: Ref, d: Dict) {
 }
 
 /// `WrapRecursionError`: the context, unless the recursion limit was exceeded.
-fn wrap_recursion_error(context: String, e: Error) -> Error {
+pub(crate) fn wrap_recursion_error(context: String, e: Error) -> Error {
     if e.is(Sentinel::MaxRecursionDepth) {
         e
     } else {
@@ -525,7 +525,7 @@ fn kids_context(obj_nr: i64, kids_obj_nr: i64) -> String {
 
 /// `FormFieldVisit`: the ancestors of the field being validated, which reject a cycle.
 #[derive(Debug, Default)]
-struct FormFieldVisit {
+pub(crate) struct FormFieldVisit {
     ancestors: BTreeSet<i64>,
 }
 
@@ -535,7 +535,7 @@ impl FormFieldVisit {
     }
 
     /// `Enter`.
-    fn enter(&mut self, obj_nr: i64) -> Result<(), Error> {
+    pub(crate) fn enter(&mut self, obj_nr: i64) -> Result<(), Error> {
         if obj_nr == 0 {
             return Ok(());
         }
@@ -554,7 +554,7 @@ impl FormFieldVisit {
     }
 
     /// `Leave`.
-    fn leave(&mut self, obj_nr: i64) {
+    pub(crate) fn leave(&mut self, obj_nr: i64) {
         if obj_nr != 0 {
             self.ancestors.remove(&obj_nr);
         }

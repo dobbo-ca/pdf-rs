@@ -361,7 +361,7 @@ pdf-rs does not port any of the following.
 
 - `pkg/cli` and `cmd/`
 - `pkg/pdfcpu/sign` and `pkcs7`; certificates (certificate*.go)
-- `pkg/pdfcpu/form`, `primitives`, `create`, `draw`, `color`, `format`, `matrix`
+- `pkg/pdfcpu/primitives`, `create`, `draw`, `color`, `format`, `matrix`, and of `pkg/pdfcpu/form` all but the form export (export.go, the helpers of form.go that it uses; with `primitives/date.go` and `FieldFlags`, which it needs, in `src/form`)
 - `pkg/pdfcpu/font`, except `Name` and `ErrCorruptFontDict`
 - `internal/corefont`, `internal/netutil`, `internal/inputlimit`, `internal/fileutil`
 - `pkg/samples`, `pkg/testdata`

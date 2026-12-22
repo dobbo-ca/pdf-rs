@@ -2,9 +2,9 @@
 
 The parity job runs pdf-go (a vendored snapshot at 113d693, plus a small determinism patch) and
 pdf-rs on the same inputs and requires the output trees to be byte-equal. The operations are
-`read`, `pages`, `streams`, `budget` and `encode` (WP 10), `images`, `validate`, `rav`, `rvo`, `propsadd`,
+`read`, `pages`, `streams`, `budget` and `encode` (WP 10), `images`, `validate`, `rav`, `rvo`, `formexport`, `propsadd`,
 `props`, `write` and `writeopt` (WP 27), and the input-independent `build` (docs/design.md
-section 12). 13 operations run on every input under every configuration, and `build` runs once.
+section 12). 14 operations run on every input under every configuration, and `build` runs once.
 The `filter/*.txt` inputs run only `encode` and `zlevel` (the goflate encoder at levels 1 and 9).
 
 ```
@@ -114,6 +114,9 @@ there. The oracle does not build against the plain snapshot, because it sets the
      `/WinAnsiEncoding` (no metrics for most glyphs: an error in both), a font with its own
      `/Widths`, subset and Arial names, two dictionaries that are not core fonts, a 1.7 header
      with `/Version /2.0` in the catalog, and an information dictionary.
+   - Forms for the form export (`synth.form.*`, `forms` in `gen.go`): a `/Sig` field with `/V`
+     under 33 parents (the export leaves signature fields out at any depth), an indirect
+     `/AcroForm`, and a checkbox whose `/D` and `/N` have different states other than `Off`.
    - Not yet: CCITT, DCT and image matrices (WP 11, 12).
 4. Encrypted variants of `testWithText.pdf` and `test.pdf` made with the snapshot's `api.Encrypt`:
    RC4-40, RC4-128, AES-128 and AES-256 with an empty user password, with and without object
@@ -165,6 +168,7 @@ panics: one fails the job.
 | `validate` | `.validate.ok` or `.validate.err` | `api.Validate` with `NewStatelessConfiguration`, command `VALIDATE` (it also optimizes, as `conf.Optimize` is set). `ok` holds `ok` and a newline |
 | `rav` | `.rav.dump` | `ReadAndValidate` (`ReadContext` and `ValidateContext`, the `api.ReadContextFile` path, without optimize), then the `read` dump |
 | `rvo` | `.rvo.dump` | `ReadValidateAndOptimize` (VALIDATE), then the `read` dump, then `names <sorted keys of XRefTable.Names, comma-separated>` and `form <true\|false>` (whether `XRefTable.Form` is set) |
+| `formexport` | `.formexport.dump` | `ReadValidateAndOptimize` (FILLFORMFIELDS), then `form.ExportForm(ctx.XRefTable, "")`: `ok <bool>` and one line per field of `Forms[0]` (the header is left out: its version and clock differ), in the order of the Go structs: `text`, `date`, `check`, `radio`, `combo`, `list`, then the fields of the struct, each text hex encoded, pages comma-joined, lists as `[h1,h2]`, bools as `true`/`false`. The options of a radio button group are printed sorted: Go takes the appearance states of a widget in map order, Rust in byte order |
 | `propsadd` | `.propsadd.dump` | `ReadValidateAndOptimize` (ADDPROPERTIES), `PropertiesAdd({"Title": "parity", "Key": "Wert ü"})`, then the `read` dump |
 | `props` | `.props.out` | `api.Properties`: sorted `key=value` lines, with `\`, newline and carriage return escaped as `\\`, `\n`, `\r` |
 | `write` | `.write.out`, `.write.redump` | `ReadContext` then `api.WriteContext` into memory: the length and hash of the exact bytes; then the `read` dump of a read of those bytes under the same configuration (`err <class>` in the file if that read fails). An error of the write is `.write.err` |
@@ -203,14 +207,14 @@ Latest run: the PR head on main d474853, parity run 44212828011.
 The amd64 diff is empty with `-threads 1` and with the default `max_threads`. The arm64 diff is
 empty on the NEON tier and on the scalar tier of the dependencies (`DEFLATE_SIMD=scalar JPEG_SIMD=scalar`).
 
-Per input: 13 operations plus `build` once, under the configurations `d`, `g`, `s` and, for inputs
+Per input: 14 operations plus `build` once, under the configurations `d`, `g`, `s` and, for inputs
 with a `.limits` sidecar, `b`. The diffs are listed by `tests/parity/diff.sh`.
 
 Test counts (grep, per the conventions' "count the Go test cases and the ported/generated cases"):
 
 | | Count |
 |---|---|
-| Go test functions (`func Test`) in the in-scope packages | 906 |
+| Go test functions (`func Test`) in the in-scope packages | 931 |
 | of which `pkg/pdfcpu` root (files of the in-scope sources: read, crypto, optimize, write, extract, image, info, property) | 296 |
 | `pkg/pdfcpu/model` | 305 |
 | `pkg/pdfcpu/types` | 30 |
@@ -218,8 +222,9 @@ Test counts (grep, per the conventions' "count the Go test cases and the ported/
 | `pkg/filter` | 38 |
 | `internal/filter/lzw` | 4 |
 | `pkg/api` (`api_error_handling_test.go`, `property_error_handling_test.go`) | 123 |
-| Rust `#[test]` functions | 963 (957 in `src/`, 6 in `tests/`) |
-| `-gen` inputs | 8,157: 121 originals (117 PDFs, 4 `filter/*.txt`), 8,036 generated (mutations, `synth.*`, encrypted and boundary variants) |
+| `pkg/pdfcpu/form` (`export_annots_test.go` 4, `button_kind_test.go` 7, `form_test.go` 14) | 25 |
+| Rust `#[test]` functions | 1,003 (995 in `src/`, 8 in `tests/`) |
+| `-gen` inputs | 8,157 (pending a recount at the next parity run: the two added PDFs have no generated variants counted yet): 123 originals (119 PDFs, 4 `filter/*.txt`), 8,036 generated (mutations, `synth.*`, encrypted and boundary variants) |
 
 The Go counts include whole test files of the in-scope packages, not only the tests of in-scope
 functions; whole-package totals are 1,714. The split of the 8,036 generated inputs by rule is not
@@ -331,7 +336,7 @@ Every call byblos makes is run by an operation, or is the plain access of one th
 | `ReadContext`, `ReadContextFile` (the same call on a file) | `read`, and the start of `pages`, `streams`, `budget`, `encode`, `images`, `write` |
 | `Validate` | `validate` |
 | `ReadAndValidate` | `rav` |
-| `ReadValidateAndOptimize` | `rvo`, `propsadd`, `props`, `writeopt` |
+| `ReadValidateAndOptimize` | `rvo`, `formexport`, `propsadd`, `props`, `writeopt` |
 | `Properties`, `PropertiesAdd` | `props`, `propsadd` |
 | `WriteContext` | `write`, `writeopt`, `build` |
 | `CreateXRefTableWithRootDict`, `CreateContext` | `build` |

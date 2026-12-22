@@ -86,8 +86,27 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
   CCITT readers for the capacity model, and the exact gob type-descriptor bytes. The parity `.cap`
   and golden outputs settle them.
 
+## Form export
+
+`src/form` ports `ExportForm` (export.go) with the helpers of form.go, `primitives/date.go` and
+`FieldFlags` that it uses. `Cmd::FillFormFields` is the command of the Go `FILLFORMFIELDS`; it
+changes nothing in the read, validate and optimize passes here.
+
+- **`inheritedV` and `inheritedDV`.** Go recurses up the `Parent` chain with no depth or cycle
+  check, so a parent cycle overflows its stack. Here the walk is iterative and uses the same cycle
+  guard (`FormFieldVisit`) and recursion limit as the other walks up the field tree.
+- **Names.** Go keeps the bytes of a radio button name; here an option, a default or a value that is
+  not UTF-8 gets U+FFFD for the bad bytes.
+- **Radio options without `Opt`.** The appearance states other than `Off` of a widget come from a
+  Go map in random order; here they are in byte order. The parity op prints them sorted.
+- **Header.** `version` is `pdf-rs` and the crate version, and `creation` is the time of the
+  `WriteEnv` clock in the layout `2006-01-02 15:04:05 MST`. `id` is always empty.
+- **Model.** `Form.Pages` and `Form.FileName` (set by other Go functions, not by the export) and
+  the JSON tags are not modelled; a caller writes JSON from the fields.
+
 ## Not ported
 
-Everything byblos never calls: the CLI, signing, forms, stamps and watermarks, n-up, booklets,
+Everything byblos never calls: the CLI, signing, filling and creating forms (form export is ported),
+stamps and watermarks, n-up, booklets,
 merging, page edits, bookmarks, attachments, fonts, creating or changing encryption, non-empty
 passwords, configuration files. [scope.md](scope.md) lists them with the reason.
