@@ -132,6 +132,11 @@ fn img(
     cancel: &AtomicBool,
 ) -> Result<Image, Error> {
     if sd.filter_pipeline.is_empty() {
+        // A lazy read leaves the bytes unloaded and this path never reaches the hook of
+        // `decode_image_stream` (Go, extract.go:483, renders from the nil bytes instead).
+        if sd.raw.is_none() && xref.lazy_src.is_some() {
+            xref.load_lazy_raw(sd, cancel)?;
+        }
         sd.content = sd.raw.clone();
     } else {
         decode_image(xref, sd, filters, last_filter, obj_nr, cancel)?;

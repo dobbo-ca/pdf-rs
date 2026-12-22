@@ -146,6 +146,9 @@ pub enum Cmd { Validate, AddProperties, ListProperties }         // model.Comman
 
 // pkg/api
 pub fn read(data: &[u8], cfg: &Config, cancel: &AtomicBool) -> Result<Context, Error>;                // api.go:81
+pub fn read_lazy(data: Arc<Vec<u8>>, cfg: &Config, cancel: &AtomicBool) -> Result<Context, Error>;   // lazyimage.go:16 WithLazyImageStreams + api.go:81; image stream bytes stay unloaded
+pub fn read_lazy_with_mem(data: Arc<Vec<u8>>, cfg: &Config, mem: &Mem, cancel: &AtomicBool) -> Result<Context, Error>;
+pub fn load_stream_raw(ctx: &Context, sd: &mut StreamDict, cancel: &AtomicBool) -> Result<(), Error>; // lazyimage.go:22 LoadStreamRaw; no-op if sd.raw is set
 pub fn read_and_validate(data: &[u8], cfg: &Config, cancel: &AtomicBool) -> Result<Context, Error>;   // api.go:93 without the file I/O; Go uses NewDefaultConfiguration, so byblos-rs passes Config::default()
 pub fn validate(data: &[u8], cfg: &Config, cancel: &AtomicBool) -> Result<(), Error>;                 // validate.go:118, optimize included
 pub fn read_validate_and_optimize(data: &[u8], cfg: &Config, cancel: &AtomicBool) -> Result<Context, Error>; // api.go:304, CacheFormFonts included

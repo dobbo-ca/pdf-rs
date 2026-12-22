@@ -23,6 +23,17 @@ to match yet.
   change to inherited resources goes through `dereference_dict_mut` on it.
 - **Image.** `extract_image` returns `Option<Image { data, file_type }>`; `Some` always, because
   Go returns a nil image only together with an error.
+- **Lazy image streams.** `api::read_lazy(Arc<Vec<u8>>, ..)` is pdf-go's `WithLazyImageStreams`
+  (pdf-go 9a5424da, after the 113d693 port base). Go opts in through a context value and keeps the
+  `io.ReadSeeker`; pdf-rs opts in by entry point and keeps the shared input, so a lazy document
+  always has its source. Image streams (`/Subtype /Image`, unencrypted, positive known `/Length`)
+  keep only their offset and length; the read charges the declared length to the object read
+  budget and `max_stream_total_bytes`, and `api::load_stream_raw` or any image decode copies the
+  bytes out under `max_stream_bytes` and the ledger. Differences: `extract_image` also loads an
+  unfiltered image (Go, extract.go:483, renders from the nil bytes), and `optimize_xref_table`
+  refuses a lazy document in which a stream was deferred (Go hashes unloaded bytes as empty and
+  can merge distinct images); a lazy read that deferred nothing optimizes as an eager one.
+  Writing a lazy document fails as in Go.
 - **Errors.** One `Error` enum with a predicate for each `errors.Is` of Go, and `Error::class()`
   for the stable token. A validation error does not keep the object number Go puts in the message.
   `Display` gives Go's `err.Error()` text for sentinels (`page not found`), untyped `fmt.Errorf`
