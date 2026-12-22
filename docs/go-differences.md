@@ -90,6 +90,15 @@ calls jpeg-rs to decode. CMYK and Adobe YCCK JPEGs, and Go's non-standard ("flex
 factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` text and classes
 `jpeg/format`/`jpeg/unsupported`; none of them is a known gap.
 
+## Fonts
+
+- One font, the embedded Roboto (pdf-go's copy), is installed into a process-wide in-memory
+  repository. There is no font directory, no gob file, no user font and no name sanitising, and
+  Roboto is there under every configuration (Go has none with a stateless configuration).
+- `TTFLight` is shared by reference, so there is no clone, and its maps cannot be nil.
+- A parse error has the class `Corrupt`, ending in `invalid font data` where Go wraps
+  `ErrInvalidFontData`.
+
 ## Known gaps
 
 - **CCITT.** `K > 0` is unsupported, with the same error class as Go.
@@ -142,5 +151,6 @@ and `dropFormRights`. The text and choice fills (`fillTx`, `fillCh`) are not por
 
 Everything byblos never calls: the CLI, signing, filling text and choice fields, images, and creating forms (form export and button fill are ported),
 stamps and watermarks, n-up, booklets,
-merging, page edits, bookmarks, attachments, fonts, creating or changing encryption, non-empty
-passwords, configuration files. [scope.md](scope.md) lists them with the reason.
+merging, page edits, bookmarks, attachments, fonts beyond the embedded Roboto, creating or changing
+encryption, non-empty passwords, configuration files. [scope.md](scope.md) lists them with the
+reason.

@@ -3,8 +3,8 @@
 The parity job runs pdf-go (a vendored snapshot at 113d693, plus a small determinism patch) and
 pdf-rs on the same inputs and requires the output trees to be byte-equal. The operations are
 `read`, `pages`, `streams`, `budget` and `encode` (WP 10), `images`, `validate`, `rav`, `rvo`, `formexport`, `formfill`, `propsadd`,
-`props`, `write` and `writeopt` (WP 27), and the input-independent `build` (docs/design.md
-section 12). 14 operations run on every input under every configuration, `formfill` runs on the inputs that have a `.fill` sidecar, and `build` runs once.
+`props`, `write` and `writeopt` (WP 27), and the input-independent `fontinstall` and `build` (docs/design.md
+section 12). 14 operations run on every input under every configuration, `formfill` runs on the inputs that have a `.fill` sidecar, and `fontinstall` and `build` run once.
 The `filter/*.txt` inputs run only `encode` and `zlevel` (the goflate encoder at levels 1 and 9).
 
 ```
@@ -175,6 +175,7 @@ panics: one fails the job.
 | `write` | `.write.out`, `.write.redump` | `ReadContext` then `api.WriteContext` into memory: the length and hash of the exact bytes; then the `read` dump of a read of those bytes under the same configuration (`err <class>` in the file if that read fails). An error of the write is `.write.err` |
 | `writeopt` | `.writeopt.out`, `.writeopt.redump` | `ReadValidateAndOptimize` (VALIDATE) then `WriteContext`, then as `write`: the length and hash of the exact bytes (raw bytes would only print "Binary files differ"), and the `read` dump of a read of those bytes (`err <class>` if that read fails). An error of the write is `.writeopt.err` |
 | `build` | file `_build.g.txt`: sections `build out`, `write out`, `text out` | once, with no input (see below) |
+| `fontinstall` | file `_font.g.txt`: section `fontinstall out` | once, with no input: the installed embedded Roboto (Go: `InitializeConfiguration` in a temporary directory, then `font.RepositoryForDir`): the `TTFLight` scalars, glyph widths, `Chars`, `ToUnicode`, `Planes`, and tag, checksum and length of each table in the installed `FontFile` |
 
 Only plain streams (`types.StreamDict`) are in `streams`, `budget`, `encode` and `images`; object
 streams and xref streams are in the `read` dump. The decoded content is a length and a hash, not

@@ -204,6 +204,7 @@ func run(in, out string) {
 		fatalf("%v", err)
 	}
 	build(out)
+	fontInstall(out)
 	ents, err := os.ReadDir(in)
 	if err != nil {
 		fatalf("%v", err)
