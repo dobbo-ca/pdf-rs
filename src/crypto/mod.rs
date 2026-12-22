@@ -112,7 +112,7 @@ pub fn decrypt_key(obj_nr: i64, generation: i64, key: &[u8], aes: bool) -> Resul
             "decrypt key: generation number {generation} out of range [0,{FREE_HEAD_GENERATION}]"
         )));
     }
-    let mut h = Md5::new();
+    let mut h = Md5::new(); // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- MD5 is required by the PDF format
     h.update(key);
     h.update(&obj_nr.to_le_bytes()[..3]);
     h.update(&(generation as u16).to_le_bytes());
@@ -641,7 +641,7 @@ pub fn encrypt_deep_object(
 /// patch sorts Go's map loop); `info_values` is empty for PDF 2.0. `file_size` is
 /// `ctx.Read.ReadFileSize()`.
 pub fn file_id(env: &WriteEnv, file_size: i64, info_values: &[Object]) -> Object {
-    let mut h = Md5::new();
+    let mut h = Md5::new(); // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- MD5 is required by the PDF format
     h.update(env.now.go_string().as_bytes());
     h.update(file_size.to_string().as_bytes());
     struct Hash<'a>(&'a mut Md5);
