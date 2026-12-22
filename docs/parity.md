@@ -4,7 +4,7 @@ The parity job runs pdf-go (a vendored snapshot at 113d693, plus a small determi
 pdf-rs on the same inputs and requires the output trees to be byte-equal. The operations are
 `read`, `pages`, `streams`, `budget` and `encode` (WP 10), `images`, `validate`, `rav`, `rvo`, `formexport`, `formfill`, `propsadd`,
 `props`, `write` and `writeopt` (WP 27), and the input-independent `fontinstall` and `build` (docs/design.md
-section 12). 14 operations run on every input under every configuration, `formfill` runs on the inputs that have a `.fill` sidecar, and those two run once.
+section 12). 14 operations run on every input under every configuration, `formfill` runs on the inputs that have a `.fill` sidecar, and `fontinstall` and `build` run once.
 The `filter/*.txt` inputs run only `encode` and `zlevel` (the goflate encoder at levels 1 and 9).
 
 ```
