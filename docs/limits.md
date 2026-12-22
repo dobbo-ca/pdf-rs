@@ -163,6 +163,10 @@ and the used glyphs are charged to the document's ledger.
 Form fill (`src/form`) holds one appearance stream to 16 MiB. The NFC pass of right-to-left text
 reads a text that `prep_bytes` has bounded, and its output is at most a few times as long.
 
+Form export and fill walk up the `Parent` chain of a field (its name, `FT`, `Ff`, `V` and `DV`)
+under `max_recursion_depth`, and a parent cycle is `Sentinel::FormFieldCycle`. Go has no check
+for `V` and `DV`. No walk of the export or the fill goes down `Kids` more than one level.
+
 ## Cancellation
 
 A call that can run long takes `cancel: &AtomicBool` (the `context.Context` of Go) and checks it

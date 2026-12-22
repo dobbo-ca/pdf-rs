@@ -660,7 +660,10 @@ func (g *generator) synth(text []byte) {
 
 // forms writes documents for the form export: a signature field under 33 parents (the export
 // leaves signature fields out at any depth), an indirect AcroForm, and a checkbox whose default
-// and normal appearance states differ.
+// and normal appearance states differ. All but the first have a `.fill` sidecar, as have these
+// for the fill of a caller: rights to drop without a signed field (SigFlags, XFA, Perms), a core
+// font text field that is filled with text that needs Roboto, and a signed field at level 16 of
+// the field tree, which signed refuses, and at level 17, which it misses.
 func (g *generator) forms() {
 	doc := func(catalog, annots string, rest ...string) []byte {
 		objs := []string{
@@ -669,6 +672,12 @@ func (g *generator) forms() {
 			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [" + annots + "] >>",
 		}
 		return pdfDoc("%PDF-1.7", append(objs, rest...), "")
+	}
+	fill := func(name string, data []byte, lines string) {
+		g.emit(name, data)
+		if err := os.WriteFile(filepath.Join(g.out, name+".fill"), []byte(lines), 0o644); err != nil {
+			fatalf("%v", err)
+		}
 	}
 	const sig = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0 0 0] /Contents <00> >>"
 	var chain []string
@@ -684,14 +693,52 @@ func (g *generator) forms() {
 	chain = append(chain, "<< /Type /Annot /Subtype /Widget /Rect [0 0 100 50] /P 3 0 R /T (sig) /Parent 36 0 R /V "+sig+" >>")
 	g.emit("synth.form.sig33.pdf", doc("/AcroForm << /Fields [4 0 R] /SigFlags 1 >>", "37 0 R", chain...))
 
-	g.emit("synth.form.indirect.pdf", doc("/AcroForm 4 0 R", "5 0 R",
-		"<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) >>",
-		"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (x) /Rect [0 0 100 50] /P 3 0 R >>"))
+	const (
+		text  = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [0 0 100 20] /P 3 0 R >>"
+		helv  = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+		empty = "<< /Length 0 >>\nstream\n\nendstream"
+	)
+	// defaults are the entries of a form that shows text in Helvetica, the object font.
+	defaults := func(font int) string {
+		return fmt.Sprintf("/DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv %d 0 R >> >>", font)
+	}
+
+	fill("synth.form.indirect.pdf", doc("/AcroForm 4 0 R", "5 0 R",
+		"<< /Fields [5 0 R] "+defaults(6)+" >>",
+		"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (x) /Rect [0 0 100 50] /P 3 0 R >>",
+		helv), "text\tname\ty\n")
 
 	form := "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream"
-	g.emit("synth.form.checkbox.pdf", doc("/AcroForm << /Fields [4 0 R] >>", "4 0 R",
-		"<< /Type /Annot /Subtype /Widget /FT /Btn /T (cb) /V /Yes /DV /Y /Rect [0 0 20 20] /P 3 0 R /AP << /N << /Yes 5 0 R /Off 6 0 R >> /D << /Y 5 0 R /Off 6 0 R >> >> >>",
-		form, form))
+	fill("synth.form.checkbox.pdf", doc("/AcroForm << /Fields [4 0 R] >>", "4 0 R",
+		"<< /Type /Annot /Subtype /Widget /FT /Btn /T (cb) /V /Off /AS /Off /DV /Y /Rect [0 0 20 20] /P 3 0 R /AP << /N << /Yes 5 0 R /Off 6 0 R >> /D << /Y 5 0 R /Off 6 0 R >> >> >>",
+		form, form), "checkbox\tcb\ttrue\n")
+
+	fill("synth.form.rights.pdf", doc("/AcroForm 6 0 R /Perms << /UR3 << /Type /Sig >> >>", "4 0 R",
+		text, helv, "<< /Fields [4 0 R] /SigFlags 1 /XFA 7 0 R "+defaults(5)+" >>", empty),
+		"text\tname\tx\n")
+
+	fill("synth.form.corefont.pdf", doc("/AcroForm << /Fields [4 0 R] "+defaults(5)+" >>", "4 0 R",
+		text, helv), "text\tname\t\u041a\u0438\u0457\u0432\n")
+
+	for _, level := range []int{16, 17} {
+		// The text field, the font, then the levels of the signature field from object 6.
+		objs := []string{text, helv}
+		leaf := 5 + level
+		for num := 6; num <= leaf; num++ {
+			parent := ""
+			if num > 6 {
+				parent = fmt.Sprintf(" /Parent %d 0 R", num-1)
+			}
+			if num < leaf {
+				objs = append(objs, fmt.Sprintf("<< /T (f%d) /Kids [%d 0 R]%s >>", num, num+1, parent))
+			} else {
+				objs = append(objs, "<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig) /Rect [0 0 100 50] /P 3 0 R"+parent+" /V "+sig+" >>")
+			}
+		}
+		fill(fmt.Sprintf("synth.form.siglevel%d.pdf", level),
+			doc("/AcroForm << /Fields [4 0 R 6 0 R] /SigFlags 1 "+defaults(5)+" >>", fmt.Sprintf("4 0 R %d 0 R", leaf), objs...),
+			"text\tname\tx\n")
+	}
 }
 
 // objStm writes a document whose pages are in an object stream, found through an xref stream.

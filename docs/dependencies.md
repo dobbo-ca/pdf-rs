@@ -20,3 +20,7 @@ which 2148 are converted tables.
 
 The Go side of the parity harness has no private imports: pdf-go's non-test sources and the public
 modules they build with are vendored under `tests/parity/go` ([parity.md](parity.md)).
+
+Form export and fill, and the TrueType parser, subsetter and embedding that the fill needs
+(`src/form`, `src/font`), add no crate. Roboto 2.137 (`src/font/Roboto-Regular.ttf`, Apache-2.0,
+NOTICE) is embedded; do not update it, as Roboto 3.x is under another licence.

@@ -194,6 +194,35 @@ const (
 	maxDumpDepth  = 32
 )
 
+// signed is the refusal of a caller: whether a dictionary at or below o has its own FT Sig (not
+// an inherited one) and a V. Below depth 32 the walk answers no: the Fields array is at depth 0, a
+// field of tree level L at 2L-1, its Kids array at 2L. tests/common/signed.rs is the same walk.
+func signed(t *model.XRefTable, o types.Object, depth int) (bool, error) {
+	if depth > 32 {
+		return false, nil
+	}
+	o, err := t.Dereference(o)
+	if err != nil {
+		return false, err
+	}
+	switch o := o.(type) {
+	case types.Array:
+		for _, kid := range o {
+			if ok, err := signed(t, kid, depth+1); ok || err != nil {
+				return ok, err
+			}
+		}
+	case types.Dict:
+		if ft := o.NameEntry("FT"); ft != nil && *ft == "Sig" && o["V"] != nil {
+			return true, nil
+		}
+		if kids, found := o.Find("Kids"); found {
+			return signed(t, kids, depth+1)
+		}
+	}
+	return false, nil
+}
+
 // opFormFill is the sequence of a caller on the form of the input, with the sidecar of the input
 // (lines `kind<TAB>name<TAB>value`: `checkbox` (`true` or `false`), `radio` (the option), `text`,
 // `date`, `combo` (the option; the lock is toggled, as only that makes or removes the appearance
@@ -201,11 +230,22 @@ const (
 // and exported, the values of the fields are set from the sidecar by field name, then
 // RemoveSignature, the removal of Perms and XFA with the form as the direct AcroForm, FillForm,
 // ValidateContext and WriteContext, and the dump is of a read of the output. `refused` is a
-// document without fields.
+// signed form (signed) or a document without fields.
 func opFormFill(data []byte, conf *model.Configuration, side []byte) ([]byte, error) {
 	ctx, err := rvo(data, conf)
 	if err != nil {
 		return nil, err
+	}
+	if ctx.Form != nil {
+		if fields, found := ctx.Form.Find("Fields"); found {
+			yes, err := signed(ctx.XRefTable, fields, 0)
+			if err != nil {
+				return nil, err
+			}
+			if yes {
+				return []byte("refused\n"), nil
+			}
+		}
 	}
 	fg, ok, err := form.ExportForm(context.Background(), ctx.XRefTable, "")
 	if err != nil {
