@@ -29,6 +29,7 @@ mod objects;
 mod pages;
 mod pdf20;
 
+pub(crate) use corefont::{core_font_bbox, core_font_char_width};
 pub use objects::OBJECT_STREAM_MAX_OBJECTS;
 pub use pdf20::hooks;
 

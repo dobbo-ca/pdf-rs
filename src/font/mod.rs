@@ -13,8 +13,8 @@
 //! Not ported: sanitising the PostScript name (the name of Roboto is fixed and a test pins it),
 //! gob, directories, collections and `cloneTTFLight`.
 //!
-//! The module is public only for the parity oracle; [`roboto`] and [`subset`] are the
-//! functions it calls.
+//! The module is public only for the parity oracle, which calls [`roboto`], [`subset`] and the
+//! functions of [`repository`](mod@repository).
 
 use crate::error::Error;
 use crate::write::check;
@@ -41,6 +41,7 @@ macro_rules! fail {
 }
 
 mod metrics;
+pub mod repository;
 mod subset;
 mod ttf;
 

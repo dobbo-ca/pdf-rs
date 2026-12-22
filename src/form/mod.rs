@@ -15,6 +15,8 @@ mod field;
 mod fill;
 #[cfg(test)]
 mod fill_tests;
+#[doc(hidden)]
+pub mod layout;
 #[cfg(test)]
 mod tests;
 
