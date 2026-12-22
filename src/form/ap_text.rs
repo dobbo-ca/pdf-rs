@@ -338,7 +338,9 @@ fn render_date(
     }
     let value = value.as_bytes();
     let bb = text_bounding_box(value, &f.font.name, f.size, cx.cancel).map_err(context)?;
-    let s = f.prepare_bytes(x, cx, value, true, false).map_err(context)?;
+    let s = f
+        .prepare_bytes(x, cx, value, true, false)
+        .map_err(context)?;
     let at = aligned_field_text_x(w.align, w.width, bb.width(), w.border_width);
     let (lh, descent) = font_line_metrics(&f.font.name, f.size, cx.cancel).map_err(context)?;
     put(&mut buf, "BT ");

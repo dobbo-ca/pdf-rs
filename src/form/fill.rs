@@ -668,17 +668,7 @@ fn fill_widget_annots(
 
         let mut dirty = false;
         fill_field(
-            x,
-            cx,
-            form,
-            &mut d,
-            id,
-            name,
-            &ft,
-            locked,
-            ff,
-            fonts,
-            &mut dirty,
+            x, cx, form, &mut d, id, name, &ft, locked, ff, fonts, &mut dirty,
         )
         .map_err(|e| e.context(format!("field {id}")))?;
         if dirty {
