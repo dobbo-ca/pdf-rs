@@ -4,6 +4,13 @@
 //!
 //! Copyright 2018 and 2019 The pdfcpu Authors. Licensed under the Apache License, Version 2.0
 //! (see NOTICE).
+//!
+//! The font metrics in this file (bounding boxes, ascent, descent, cap height, italic angle,
+//! stem widths and glyph widths) are derived from the Adobe Core 14 AFM files, Copyright
+//! 1985-1997 Adobe Systems Incorporated. All Rights Reserved. They are used under Adobe's terms,
+//! which are kept verbatim in LICENSE-ADOBE-AFM.html next to this file (see also NOTICE).
+//! Modification: the values were converted from the AFM text format, via pdf-go's standard.go,
+//! into Rust tables.
 
 /// `fontMetrics`.
 #[derive(Debug)]

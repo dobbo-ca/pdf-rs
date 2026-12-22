@@ -9,7 +9,7 @@ jobs:
   # The checks run inside .github/ci/Dockerfile under BuildKit on GitHub-hosted runners. The
   # layers are saved to the Actions cache (one scope per job), so a later run reuses them.
   # The arm64 jobs run natively on ubuntu-24.04-arm.
-  # A PR needs only `test`; arm64, parity and parity-arm64 run on main and on workflow_dispatch.
+  # A PR needs `test` and `licenses`; arm64, parity and parity-arm64 run on main and on workflow_dispatch.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -33,6 +33,17 @@ jobs:
           # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
           # could read it, and the export takes about two minutes.
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=pdf-rs-test' || '' }}
+
+  # The licence of every crate in the graph (deny.toml). It needs no build, so it runs on PRs.
+  licenses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { lfs: false }
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check licenses
 
   # The tests on native aarch64.
   arm64:
