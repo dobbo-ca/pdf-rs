@@ -9,8 +9,8 @@ use super::export::{
     locate_apn,
 };
 use super::field::{
-    Cx, fully_qualified_field_name, fully_qualified_field_name_depth, inherited_field_flags,
-    inherited_field_type, is_field,
+    Cx, fully_qualified_field_name, fully_qualified_field_name_depth, get_dv, get_v,
+    inherited_field_flags, inherited_field_type, is_field,
 };
 use super::*;
 use crate::api;
@@ -433,6 +433,45 @@ fn fully_qualified_name_depth_limit() {
         .unwrap_err()
     });
     assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
+}
+
+/// `inheritedV` and `inheritedDV` reject a parent cycle, which overflows Go's stack.
+#[test]
+fn inherited_values_reject_cycle() {
+    let mut x = table(&[10], &[&[10]]);
+    put(&mut x, 10, dict(&[("Parent", Object::Ref(r(11)))]));
+    put(&mut x, 11, dict(&[("Parent", Object::Ref(r(10)))]));
+    let d = dict(&[("Parent", Object::Ref(r(10)))]);
+    for get in [get_v, get_dv] {
+        let e = with_cx(&mut x, |x, cx| get(x, cx, &d).unwrap_err());
+        assert!(e.is(Sentinel::FormFieldCycle), "{e}");
+    }
+}
+
+/// Every walk up a chain of more parents than the recursion limit stops at the limit.
+#[test]
+fn deep_parent_chains_hit_the_recursion_limit() {
+    let mut x = table(&[100], &[&[220]]);
+    put(&mut x, 100, dict(&[("T", Object::string("a"))]));
+    for n in 101..=220 {
+        put(&mut x, n, dict(&[("Parent", Object::Ref(r(n - 1)))]));
+    }
+    let d = dict(&[("Parent", Object::Ref(r(220)))]);
+    let fields = [Object::Ref(r(100))];
+    let errors = with_cx(&mut x, |x, cx| {
+        let (mut id, mut name) = (String::new(), String::new());
+        [
+            fully_qualified_field_name(x, cx, r(220), &fields, &mut id, &mut name).map(drop),
+            inherited_field_type(x, cx, &d).map(drop),
+            inherited_field_flags(x, &d).map(drop),
+            get_v(x, cx, &d).map(drop),
+            get_dv(x, cx, &d).map(drop),
+        ]
+    });
+    for e in errors {
+        let e = e.unwrap_err();
+        assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
+    }
 }
 
 /// `TestFieldHierarchyResolution` (form_test.go:32): merged fields, separate widgets and a local

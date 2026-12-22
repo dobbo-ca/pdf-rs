@@ -27,6 +27,7 @@ jobs:
           - read_validate
           - rvo
           - write_fallback
+          - form_fill
           - extract_image
           - filter_dct_cmyk
           - filter_flate
@@ -72,7 +73,7 @@ jobs:
           key: fuzz-corpus-${{ matrix.arch }}-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.arch }}-${{ matrix.target }}-
       # docker create + start, not a RUN layer: a BuildKit cache hit would skip the fuzzing.
-      # Seeds: tests/fuzz/seeds/<target> (committed), and for the four document targets
+      # Seeds: tests/fuzz/seeds/<target> (committed), and for the five document targets
       # tests/fuzz/seeds/pdf, which the image builds from the small testdata PDFs (under 300 KB)
       # and a sample of the `-gen` outputs; new inputs go to the first corpus dir. -timeout is the
       # hard stop for one input; -rss_limit_mb and -malloc_limit_mb make an allocation outside
@@ -80,7 +81,7 @@ jobs:
       - run: |
           mkdir -p corpus/${{ matrix.target }}
           docker create --name fuzz -e MAX_TOTAL_TIME -e TARGET=${{ matrix.target }} pdf-fuzz:local \
-            sh -c 'SEEDS=tests/fuzz/seeds/$TARGET; case $TARGET in read|read_validate|rvo|write_fallback) SEEDS="$SEEDS tests/fuzz/seeds/pdf";; esac; cargo +nightly fuzz run --fuzz-dir tests/fuzz $TARGET tests/fuzz/corpus/$TARGET $SEEDS -- -max_total_time=$MAX_TOTAL_TIME -timeout=20 -rss_limit_mb=2048 -malloc_limit_mb=512'
+            sh -c 'SEEDS=tests/fuzz/seeds/$TARGET; case $TARGET in read|read_validate|rvo|write_fallback|form_fill) SEEDS="$SEEDS tests/fuzz/seeds/pdf";; esac; cargo +nightly fuzz run --fuzz-dir tests/fuzz $TARGET tests/fuzz/corpus/$TARGET $SEEDS -- -max_total_time=$MAX_TOTAL_TIME -timeout=20 -rss_limit_mb=2048 -malloc_limit_mb=512'
           docker cp corpus fuzz:/src/tests/fuzz/
           docker start -a fuzz
       - if: failure()

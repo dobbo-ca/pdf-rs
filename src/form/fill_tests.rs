@@ -6,7 +6,9 @@
 //! The in-memory documents are tables as in `tests.rs`. The widgets of the pages that validation
 //! records are set by hand.
 
-use super::field::{Cx, parse_choice_options};
+use super::da::{Fonts, setup_fill_fonts};
+use super::export::fields_for_annots;
+use super::field::{Cx, get_v, inherited_field_type, is_field, parse_choice_options};
 use super::fill::{
     FieldType, calc_check_box_as_names, fill_check_box, fill_radio_button_group,
     fill_radio_buttons, update_list_box_values,
@@ -448,6 +450,29 @@ fn fill_without_form_and_cancelled() {
     let cancel = AtomicBool::new(true);
     let e = fill_form(&mut ctx, &Form::default(), &WriteEnv::parity(), &cancel).unwrap_err();
     assert!(matches!(e, Error::Cancelled), "{e}");
+}
+
+/// The walks under the export and the fill stop at a cancelled flag, not only their entry points.
+#[test]
+fn walks_honour_cancellation() {
+    let mut x = form_table();
+    let d = x.dereference_dict_ref(r(21)).unwrap().unwrap().clone();
+    let fields = [Object::Ref(r(20))];
+    let cancel = AtomicBool::new(true);
+    let mut cx = Cx::new(x.mem(), &cancel);
+    let mut fonts = Fonts::new(None, WriteEnv::parity().random);
+    let errors = [
+        is_field(&mut x, &cx, r(21), &fields).map(drop),
+        inherited_field_type(&mut x, &cx, &d).map(drop),
+        get_v(&mut x, &cx, &d).map(drop),
+        fields_for_annots(&mut x, &mut cx, &fields, &fields).map(drop),
+        setup_fill_fonts(&mut x, &cx, &mut fonts),
+        crate::font::dict::update_userfonts(&mut x, &fonts.used, &cancel),
+    ];
+    for e in errors {
+        let e = e.unwrap_err();
+        assert!(matches!(e.root(), Error::Cancelled), "{e}");
+    }
 }
 
 /// `TestGHSA_gx4m_7r76_vpww`: nothing in the fill scales with the page count or a page number,

@@ -20,6 +20,10 @@
 //! `WriteEnv::parity()`, which the Go oracle's hooks match.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
+/// The refusal of a signed form (test code, not the crate's).
+#[path = "../tests/common/signed.rs"]
+mod signed;
+
 use pdf::config::{Cmd, Config, Limits};
 use pdf::error::Error;
 use pdf::filter::goflate::ZlibWriter;
@@ -877,8 +881,8 @@ const MAX_DUMP_DEPTH: usize = 32;
 /// appearance of a combo box) and `list` (the options, tab separated)). The form is read with
 /// `FillFormFields` and exported, the values of the fields are set from the sidecar by field
 /// name, then `remove_signature`, `drop_form_rights`, `fill_form`, `validate_context` and
-/// `write_context`, and the dump is of a read of the output. `refused` is a document without
-/// fields.
+/// `write_context`, and the dump is of a read of the output. `refused` is a signed form
+/// (`signed`) or a document without fields.
 fn op_form_fill(
     data: &[u8],
     cfg: &Config,
@@ -891,6 +895,9 @@ fn op_form_fill(
         ..*cfg
     };
     let mut ctx = pdf::api::read_validate_and_optimize(data, &cfg, cancel)?;
+    if signed::signed_form(&mut ctx.xref)? {
+        return Ok(b"refused\n".to_vec());
+    }
     let (mut group, ok) = pdf::form::export_form(&mut ctx.xref, "", env, cancel)?;
     let Some(mut form) = group.forms.pop() else {
         return Ok(b"refused\n".to_vec());

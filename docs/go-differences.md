@@ -64,8 +64,8 @@ to match yet.
 - **Clock.** `WriteEnv` carries the time. `Default` reads the system clock in UTC; Go uses the
   local zone. There is no zone database. Parity pins the clock to 2000-01-01T00:00:00Z.
 - **Randomness.** `WriteEnv` carries the random source: `/dev/urandom` by default (Unix only, no
-  Windows), used for the AES initialisation vectors of the encrypted write fallback. Parity pins
-  it to byte `i mod 256` per request.
+  Windows), used for the AES initialisation vectors of the encrypted write fallback and the
+  subset prefix of a font that a form fill embeds. Parity pins it to byte `i mod 256` per request.
 - **Map order.** Go randomises map iteration, so some of its output (object order in the write
   fallback, resource dictionary order, file identifiers) varies from run to run. pdf-rs always
   visits `BTreeMap`s in sorted order, which is one execution Go allows. The oracle's Go side

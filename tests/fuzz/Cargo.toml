@@ -136,3 +136,10 @@ path = "fuzz_targets/parse_content.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "form_fill"
+path = "fuzz_targets/form_fill.rs"
+test = false
+doc = false
+bench = false
