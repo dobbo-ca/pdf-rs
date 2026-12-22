@@ -86,7 +86,8 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/write/pdf20.rs            pkg/pdfcpu/writeFont.go (prepareCoreFontsForWriting)
     src/write/corefont.rs         pkg/pdfcpu/font/fontDict.go (EnsureCoreFontMetrics, coreFontWidths,
                                   coreFontDescriptor, coreFontGlyphMap, coreFontEncoding,
-                                  applyCoreFontDifferences, missingCoreFontMetrics)
+                                  applyCoreFontDifferences, missingCoreFontMetrics),
+                                  internal/corefont/metrics/metrics.go (CoreFontCharWidth)
     src/write/corefont_data.rs    internal/corefont/metrics/standard.go (generated from it by a
                                   script: the glyph maps and the metrics of the 14 standard fonts;
                                   Copyright 2018 and 2019 The pdfcpu Authors)
@@ -204,9 +205,16 @@ Ported files (each work package adds its files here; the Go paths are relative t
                                   subsetWithReader), install_error_handling_test.go
     src/font/metrics.rs           pkg/font/metrics.go (TTFLight and its validation),
                                   metrics_error_handling_test.go
+    src/font/repository.rs        pkg/font/repository.go, metrics.go (unit conversions, IsCoreFont),
+                                  repository_test.go
+    src/form/layout.rs            pkg/pdfcpu/model/text.go (DecodeUTF8ToByte, PrepBytes and
+                                  WordWrapFloat with their helpers), types/string.go (Reverse),
+                                  primitives/font.go (formatFontSize, fontLineMetrics,
+                                  fontSizeForLineHeight, alignedFieldTextX), text_test.go,
+                                  text_cjk_test.go
     examples/oracle.rs            the parity operations of tests/parity/go/oracle (read, pages,
                                   streams, budget, encode, images, validate, rvo, formexport, formfill, propsadd, props,
-                                  write, writeopt, build, fontinstall, fontsubset: pkg/api/api.go ReadContext,
+                                  write, writeopt, build, fontinstall, fontsubset, fontmetrics: pkg/api/api.go ReadContext,
                                   Validate, ReadValidateAndOptimize, Properties, WriteContext,
                                   model/xreftable.go PageDict, DecodeStream, NewStreamDictForBuf,
                                   pkg/pdfcpu/createContext.go, pkg/font/repository.go)

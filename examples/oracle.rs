@@ -14,8 +14,8 @@
 //! kind `err`, holding `Error::class()`. Raw bytes are written as `hs()`.
 //!
 //! WP 27 adds `images`, `validate`, `rvo`, `formexport`, `formfill`, `propsadd`, `props`, `write` and `writeopt`, and the
-//! input-independent `build` op (`_build.g.txt`), and `fontinstall` and `fontsubset`
-//! (`_font.g.txt`) are two more input-independent ops. The write and the properties use
+//! input-independent `build` op (`_build.g.txt`), and `fontinstall`, `fontsubset` and `fontmetrics`
+//! (`_font.g.txt`) are three more input-independent ops. The write and the properties use
 //! `WriteEnv::parity()`, which the Go oracle's hooks match.
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
 
@@ -1425,7 +1425,73 @@ fn font_install(out: &Path) -> Result<(), String> {
             put_err(out, NAME, "g", "fontinstall", &e)?;
         }
     }
+    match font_metrics() {
+        Ok(dump) => put(out, NAME, "g", "fontmetrics", "out", &dump)?,
+        Err(e) => put_err(out, NAME, "g", "fontmetrics", &e)?,
+    }
     flush(out, NAME, "g")
+}
+
+/// The core and Roboto metrics, the word wrapping and `PrepBytes` on fixed strings, and the
+/// glyphs `PrepBytes` recorded. Floats are their IEEE bits, strings are hex.
+fn font_metrics() -> Result<Vec<u8>, Error> {
+    use pdf::font::repository::{bounding_box, size, text_bounding_box, text_width};
+    use pdf::form::layout::{decode_utf8_to_byte, prep_bytes, word_wrap};
+
+    const FONTS: [&str; 4] = ["Helvetica", "Times-Roman", "Courier", "Roboto-Regular"];
+    const TEXTS: [&str; 8] = [
+        "",
+        "Hello World",
+        "AVAWA (a\\b) .,;:!?\r",
+        "Sch\u{f6}ne Gr\u{fc}\u{df}e \u{2013} \u{20ac} 5",
+        "天地玄黄，宇宙洪荒。（日月）「盈昃」",
+        "  Indent\tline trailing ",
+        "one\\ntwo\n\nthree",
+        "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+    ];
+    let go = AtomicBool::new(false);
+    let bits = |r: Rect| {
+        let v = [r.ll.x, r.ll.y, r.ur.x, r.ur.y].map(f64::to_bits);
+        format!("{:016x} {:016x} {:016x} {:016x}", v[0], v[1], v[2], v[3])
+    };
+    let mut x = XRefTable::new(Config::default());
+    let mut b = Vec::new();
+    for font in FONTS {
+        let _ = writeln!(b, "font {font}");
+        let _ = writeln!(b, "bbox {}", bits(bounding_box(font, &go)?));
+        for text in TEXTS {
+            let s = text.as_bytes();
+            let _ = writeln!(b, "text {}", hx(s));
+            let _ = writeln!(b, "dec {}", hx(&decode_utf8_to_byte(text)));
+            let width = text_width(s, font, 10.5, &go)?;
+            let _ = writeln!(b, "width {:016x}", width.to_bits());
+            let _ = writeln!(b, "box {}", bits(text_bounding_box(s, font, 10.5, &go)?));
+            // The size of an empty text is an infinity converted to an integer.
+            if !text.is_empty() {
+                let _ = writeln!(b, "size {}", size(s, font, 100.0, &go)?);
+            }
+            for max in [20.0, 60.0, 150.0] {
+                let lines = word_wrap(text, font, 12.5, max, &go)?;
+                let _ = write!(b, "wrap {max} {}", lines.len());
+                for line in lines {
+                    let _ = write!(b, " .{}", hx(line.as_bytes()));
+                }
+                let _ = writeln!(b);
+            }
+            for (embed, fill) in [(false, false), (false, true), (true, false), (true, true)] {
+                let out = prep_bytes(&mut x, s, font, embed, false, fill, &go)?;
+                let _ = writeln!(b, "prep {embed} {fill} .{}", hx(&out));
+            }
+        }
+    }
+    for (font, gids) in &x.used_gids {
+        let _ = write!(b, "used {}", String::from_utf8_lossy(font));
+        for gid in gids {
+            let _ = write!(b, " {gid}");
+        }
+        let _ = writeln!(b);
+    }
+    Ok(b)
 }
 
 /// For each fixed glyph set: the length and hash of the subset font file, its table directory

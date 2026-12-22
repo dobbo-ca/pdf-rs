@@ -250,6 +250,8 @@ pub struct XRefTable {
     pub outlines: Option<Dict>,
     pub signature_exist: bool,
     pub append_only: bool,
+    /// The glyphs that text has used of each embedded user font (`UsedGIDs`).
+    pub used_gids: BTreeMap<Vec<u8>, BTreeSet<u16>>,
     /// The cache of the name trees found in the catalog, by tree name (`Names`).
     pub names: BTreeMap<String, Node>,
     /// What validation records on the document (`Dests`, `CatalogXMPMeta`).
@@ -338,6 +340,7 @@ impl XRefTable {
             outlines: None,
             signature_exist: false,
             append_only: false,
+            used_gids: BTreeMap::new(),
             names: BTreeMap::new(),
             vstate: crate::validate::state::ValidateState::default(),
             held: mem.hold(),

@@ -96,6 +96,12 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
   repository. There is no font directory, no gob file, no user font and no name sanitising, and
   Roboto is there under every configuration (Go has none with a stateless configuration).
 - `TTFLight` is shared by reference, so there is no clone, and its maps cannot be nil.
+- Reversing right-to-left text does not run Go's NFC pass. It accepts only ASCII, Latin-1
+  letters, Hebrew U+05D0-05EA and Arabic U+0621-064A and U+0660-0669, which NFC leaves unchanged;
+  anything else is `Error::UnsupportedResource`. It is reached only for right-to-left fill with
+  Roboto.
+- `prep_bytes` and `word_wrap` refuse a text over 1 MiB (Go has no cap), and report an unknown
+  font or a missing font name with the class `Corrupt`.
 - The subsetter takes the font bytes, not a font name, and refuses a rebuilt `glyf` over the
   table cap while it builds it (Go refuses it when it writes the font). It checks the cancel flag
   for every glyph.

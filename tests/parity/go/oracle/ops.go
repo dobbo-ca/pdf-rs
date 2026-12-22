@@ -1,6 +1,6 @@
 // The operations of the second half of the parity harness (docs/design.md section 12, WP 27):
 // images, validate, rvo, formexport, formfill, propsadd, props, write, writeopt, and the
-// input-independent build, fontinstall and fontsubset ops.
+// input-independent build, fontinstall, fontsubset and fontmetrics ops.
 // examples/oracle.rs has the same operations, file names and formats.
 package main
 
@@ -720,7 +720,7 @@ func textOrErr(s string, err error) string {
 // fontinstall
 
 // fontInstall installs the embedded Roboto as pdf-go does (InitializeConfiguration on an empty
-// directory) and dumps it and its subsets. It needs no input; it writes `_font.g.txt`.
+// directory) and dumps it, its subsets and the metrics. It needs no input; it writes `_font.g.txt`.
 func fontInstall(out string) {
 	const name, c = "_font", "g"
 	root, err := os.MkdirTemp("", "oracle-font")
@@ -758,7 +758,95 @@ func fontInstall(out string) {
 			return fontSubsets(repo, fd)
 		})
 	}
+	result(out, name, c, "fontmetrics", "out", func() ([]byte, error) {
+		return fontMetrics(root)
+	})
 	flush(out, name, c)
+}
+
+// metricsTexts are the strings of the fontmetrics op (examples/oracle.rs has the same ones).
+var metricsTexts = []string{
+	"",
+	"Hello World",
+	"AVAWA (a\\b) .,;:!?\r",
+	"Sch\u00f6ne Gr\u00fc\u00dfe \u2013 \u20ac 5",
+	"天地玄黄，宇宙洪荒。（日月）「盈昃」",
+	"  Indent\tline trailing ",
+	"one\\ntwo\n\nthree",
+	"Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+}
+
+func rectBits(r *types.Rectangle) string {
+	return fmt.Sprintf("%016x %016x %016x %016x", math.Float64bits(r.LL.X), math.Float64bits(r.LL.Y), math.Float64bits(r.UR.X), math.Float64bits(r.UR.Y))
+}
+
+// fontMetrics is the core and Roboto metrics, the word wrapping and PrepBytes on fixed strings,
+// and the glyphs PrepBytes recorded. Floats are their IEEE bits, strings are hex.
+func fontMetrics(root string) ([]byte, error) {
+	ctx := context.Background()
+	conf, _, err := model.InitializeConfiguration(root)
+	if err != nil {
+		return nil, err
+	}
+	x := &model.XRefTable{Conf: conf}
+	repo := x.FontRepository()
+	var b bytes.Buffer
+	for _, name := range []string{"Helvetica", "Times-Roman", "Courier", "Roboto-Regular"} {
+		fmt.Fprintf(&b, "font %s\n", name)
+		bb, err := repo.BoundingBox(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&b, "bbox %s\n", rectBits(bb))
+		for _, s := range metricsTexts {
+			fmt.Fprintf(&b, "text %s\n", hx([]byte(s)))
+			fmt.Fprintf(&b, "dec %s\n", hx([]byte(model.DecodeUTF8ToByte(s))))
+			width, err := repo.TextWidth(ctx, s, name, 10.5)
+			if err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(&b, "width %016x\n", math.Float64bits(width))
+			box, err := repo.TextBoundingBox(ctx, s, name, 10.5)
+			if err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(&b, "box %s\n", rectBits(box))
+			// The size of an empty text is an infinity converted to an integer.
+			if s != "" {
+				size, err := repo.Size(ctx, s, name, 100)
+				if err != nil {
+					return nil, err
+				}
+				fmt.Fprintf(&b, "size %d\n", size)
+			}
+			for _, maxWidth := range []float64{20, 60, 150} {
+				lines, err := x.WordWrapFloat(ctx, s, name, 12.5, maxWidth)
+				if err != nil {
+					return nil, err
+				}
+				fmt.Fprintf(&b, "wrap %g %d", maxWidth, len(lines))
+				for _, line := range lines {
+					fmt.Fprintf(&b, " .%s", hx([]byte(line)))
+				}
+				b.WriteByte('\n')
+			}
+			for _, p := range [][2]bool{{false, false}, {false, true}, {true, false}, {true, true}} {
+				out, err := model.PrepBytes(ctx, x, s, name, p[0], false, p[1])
+				if err != nil {
+					return nil, err
+				}
+				fmt.Fprintf(&b, "prep %t %t .%s\n", p[0], p[1], hx([]byte(out)))
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(x.UsedGIDs)) {
+		fmt.Fprintf(&b, "used %s", name)
+		for _, gid := range slices.Sorted(maps.Keys(x.UsedGIDs[name])) {
+			fmt.Fprintf(&b, " %d", gid)
+		}
+		b.WriteByte('\n')
+	}
+	return b.Bytes(), nil
 }
 
 // fontSubsets is, for each fixed glyph set, the length and hash of the subset font file, its

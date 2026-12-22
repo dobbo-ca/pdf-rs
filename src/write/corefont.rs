@@ -27,6 +27,24 @@ fn metrics_of(name: &[u8]) -> Option<&'static FontMetrics> {
         .map(|(_, m)| m)
 }
 
+/// `metrics.CoreFontMetrics[name].FBox`.
+pub(crate) fn core_font_bbox(font_name: &[u8]) -> Option<[f64; 4]> {
+    metrics_of(font_name).map(|fm| fm.fbox)
+}
+
+/// `CoreFontCharWidth` (internal/corefont/metrics/metrics.go:38-55): the width of the code `c`, in
+/// glyph space; 1000 if the font has none.
+pub(crate) fn core_font_char_width(font_name: &[u8], c: u8) -> i64 {
+    let codes: &[(u8, &str)] = match font_name {
+        b"Symbol" => &SYMBOL_GLYPHS,
+        b"ZapfDingbats" => &ZAPF_DINGBATS_GLYPHS,
+        _ => &WIN_ANSI_GLYPHS,
+    };
+    let glyph = codes.iter().find(|g| g.0 == c).map_or("", |g| g.1);
+    let width = metrics_of(font_name).and_then(|fm| fm.width(glyph.as_bytes()));
+    width.unwrap_or(1000)
+}
+
 /// `coreFontDescriptor`: a new font descriptor object for the standard font `name`.
 fn core_font_descriptor(x: &mut XRefTable, name: &[u8], fm: &FontMetrics) -> Result<Ref, Error> {
     // Nonsymbolic.
