@@ -195,8 +195,8 @@ fn insert(x: &mut XRefTable, font_name: &str, what: &str, o: Object) -> Result<R
 }
 
 /// A Flate stream of `data` with its `Length1`: a new object, or the new content of the stream
-/// `r` (`flateEncodedStreamIndRef` and Go's updates in place). Like Go's `InsertInt`, an update
-/// keeps a `Length1` the stream already has.
+/// `r` (`flateEncodedStreamIndRef` and Go's updates in place). `Length1` is the length of `data`;
+/// Go's `InsertInt` keeps the old one on an update (docs/go-differences.md).
 fn put_stream(
     x: &mut XRefTable,
     font_name: &str,
@@ -215,7 +215,7 @@ fn put_stream(
             sd
         }
     };
-    sd.dict.insert_int(b"Length1", len);
+    sd.dict.set(b"Length1", Object::Integer(len));
     let msg = || format!("font {font_name}: {what}: encode stream");
     sd.encode(x.mem(), cancel).map_err(|e| e.context(msg()))?;
     let o = Object::Stream(Box::new(sd));
@@ -714,6 +714,22 @@ mod tests {
         let set = content(&mut x, r.cid_set);
         let bit = |g: u16| set[usize::from(g / 8)] & (0x80 >> (g % 8)) != 0;
         assert!(both.iter().all(|&g| bit(g)));
+    }
+
+    /// `Length1` is the length of the decoded stream, also after an update (Go keeps the old one).
+    #[test]
+    fn length1_is_the_decoded_length_after_a_fill() {
+        let mut x = blank();
+        let font = type0_font_dict(&mut x, ROBOTO, parity_random, &GO).unwrap();
+        let fonts = BTreeMap::from([(ROBOTO.to_string(), font)]);
+        let r = refs(&mut x, font);
+        show(&mut x, "AB");
+        update_userfonts(&mut x, &fonts, &GO).unwrap();
+        for r in [r.font_file, r.to_unicode, r.cid_set] {
+            let sd = x.dereference_stream_dict(&Object::Ref(r)).unwrap().0.unwrap();
+            let len = sd.content.as_deref().unwrap().len();
+            assert_eq!(sd.dict.int_entry(b"Length1"), i64::try_from(len).ok());
+        }
     }
 
     /// `TestIndRefsForUserfontUpdateRequiresUpdateReferences`.

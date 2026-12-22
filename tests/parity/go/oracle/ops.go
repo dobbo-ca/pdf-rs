@@ -810,6 +810,23 @@ func fontEmbed(root string) ([]byte, error) {
 
 var subsetPrefix = regexp.MustCompile(`[A-Z]{6}\+Roboto`)
 
+// withLength1 is o with a stream's Length1 set to the length of its content. pdf-go keeps the
+// old value when it updates an embedded font; pdf-rs writes the right one. Only this key is
+// changed.
+func withLength1(o types.Object) types.Object {
+	sd, ok := o.(types.StreamDict)
+	if !ok {
+		return o
+	}
+	if _, found := sd.Dict["Length1"]; !found {
+		return o
+	}
+	d := maps.Clone(sd.Dict)
+	d["Length1"] = types.Integer(len(sd.Content))
+	sd.Dict = d
+	return sd
+}
+
 // dumpObjects is every object in use: its PDFString, and for a stream the length and hash of
 // its raw bytes and its content in hex, or for a font file its hash and table directory.
 func dumpObjects(b *bytes.Buffer, x *model.XRefTable, step string) {
@@ -819,7 +836,7 @@ func dumpObjects(b *bytes.Buffer, x *model.XRefTable, step string) {
 		if e.Free || e.Object == nil {
 			continue
 		}
-		s := subsetPrefix.ReplaceAllString(e.Object.PDFString(), "ABCDEF+Roboto")
+		s := subsetPrefix.ReplaceAllString(withLength1(e.Object).PDFString(), "ABCDEF+Roboto")
 		fmt.Fprintf(b, "obj %d %s\n", nr, s)
 		sd, ok := e.Object.(types.StreamDict)
 		if !ok {
