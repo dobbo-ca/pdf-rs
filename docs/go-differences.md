@@ -107,6 +107,16 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
   for every glyph.
 - A parse error has the class `Corrupt`, ending in `invalid font data` where Go wraps
   `ErrInvalidFontData`.
+- Deliberate difference: when an embedded font is updated, `Length1` is the length of the new
+  stream. pdf-go keeps the old value, so a filled font file states the length of the empty
+  subset, and a viewer reads the TrueType font by that key. The parity dump sets `Length1` on
+  the Go side to the content length; no other key is changed.
+- Only Type 0 fonts without a script are built. There is no TrueType, core or CJK font
+  dictionary, and no rebuild of an existing Type 0 dictionary.
+- Go marks every error of inspecting a font dictionary in `UpdateUserfonts` as
+  `ErrCorruptFontDict`; here a failed dereference keeps only its own class.
+- Where two CJK scripts share an encoding, `script_for_encoding` takes the first of its table
+  (Go's answer is random).
 
 ## Known gaps
 

@@ -155,6 +155,11 @@ The TTF parse and install path (`src/font`) has constant caps, as in Go: 256 MiB
 128 MiB per table and 1024 tables. Its only input is the embedded Roboto, installed once per
 process, so it is not part of `Limits` and nothing is charged to a document's ledger.
 
+Embedding that font writes into a document (`src/font/dict.rs`). The CID set and the `W` array
+are sized by its glyph count, which validation bounds by 65535; the ToUnicode CMap read back is
+decoded within `max_decode_bytes`, and a line of it is at most 64 KiB. New streams, the `W` array
+and the used glyphs are charged to the document's ledger.
+
 ## Cancellation
 
 A call that can run long takes `cancel: &AtomicBool` (the `context.Context` of Go) and checks it

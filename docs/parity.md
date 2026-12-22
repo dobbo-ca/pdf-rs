@@ -3,8 +3,8 @@
 The parity job runs pdf-go (a vendored snapshot at 113d693, plus a small determinism patch) and
 pdf-rs on the same inputs and requires the output trees to be byte-equal. The operations are
 `read`, `pages`, `streams`, `budget` and `encode` (WP 10), `images`, `validate`, `rav`, `rvo`, `formexport`, `formfill`, `propsadd`,
-`props`, `write` and `writeopt` (WP 27), and the input-independent `fontinstall`, `fontsubset`, `fontmetrics` and `build` (docs/design.md
-section 12). 14 operations run on every input under every configuration, `formfill` runs on the inputs that have a `.fill` sidecar, and `fontinstall`, `fontsubset`, `fontmetrics` and `build` run once.
+`props`, `write` and `writeopt` (WP 27), and the input-independent `fontinstall`, `fontsubset`, `fontmetrics`, `fontembed` and `build` (docs/design.md
+section 12). 14 operations run on every input under every configuration, `formfill` runs on the inputs that have a `.fill` sidecar, and `fontinstall`, `fontsubset`, `fontmetrics`, `fontembed` and `build` run once.
 The `filter/*.txt` inputs run only `encode` and `zlevel` (the goflate encoder at levels 1 and 9).
 
 ```
@@ -178,6 +178,7 @@ panics: one fails the job.
 | `fontinstall` | file `_font.g.txt`: section `fontinstall out` | once, with no input: the installed embedded Roboto (Go: `InitializeConfiguration` in a temporary directory, then `font.RepositoryForDir`): the `TTFLight` scalars, glyph widths, `Chars`, `ToUnicode`, `Planes`, and tag, checksum and length of each table in the installed `FontFile` |
 | `fontsubset` | file `_font.g.txt`: section `fontsubset out` | once, with no input: `Repository.Subset` of the installed Roboto for the glyph sets empty, `.notdef` and space, "Hello" and "ÀÉñĞ": the length and hash of the subset, tag, checksum and length of each table, and the `loca` offsets |
 | `fontmetrics` | file `_font.g.txt`: section `fontmetrics out` | once, with no input: for Helvetica, Times-Roman, Courier and Roboto-Regular on fixed strings, `BoundingBox`, `TextWidth`, `TextBoundingBox`, `Size`, `DecodeUTF8ToByte`, `WordWrapFloat` at three widths and `PrepBytes` (embed and fillFont on and off, rtl off), then the `UsedGIDs` |
+| `fontembed` | file `_font.g.txt`: section `fontembed out` | once, with no input: in a blank document, a Type 0 Roboto font (`EnsureFontDict`), then twice `PrepBytes` and `UpdateUserfonts`, the second time with the first glyphs read back from the ToUnicode CMap: after each step every object (PDF string, raw hash, content, or for a font file its hash and table directory), with the random subset prefix replaced |
 
 Only plain streams (`types.StreamDict`) are in `streams`, `budget`, `encode` and `images`; object
 streams and xref streams are in the `read` dump. The decoded content is a length and a hash, not

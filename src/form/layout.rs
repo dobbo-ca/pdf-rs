@@ -16,9 +16,9 @@ use std::sync::atomic::AtomicBool;
 /// allocations here and the worst case of wrapping, which is quadratic.
 const MAX_TEXT_BYTES: usize = 1 << 20;
 /// The ledger charge of a font in `used_gids`, its name excluded.
-const USED_FONT_BYTES: u64 = 64;
+pub(crate) const USED_FONT_BYTES: u64 = 64;
 /// The ledger charge of a glyph in `used_gids`.
-const USED_GID_BYTES: u64 = 8;
+pub(crate) const USED_GID_BYTES: u64 = 8;
 
 fn check_len(s: &[u8]) -> Result<(), Error> {
     if s.len() > MAX_TEXT_BYTES {

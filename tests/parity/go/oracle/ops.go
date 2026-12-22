@@ -1,6 +1,6 @@
 // The operations of the second half of the parity harness (docs/design.md section 12, WP 27):
 // images, validate, rvo, formexport, formfill, propsadd, props, write, writeopt, and the
-// input-independent build, fontinstall, fontsubset and fontmetrics ops.
+// input-independent build, fontinstall, fontsubset, fontmetrics and fontembed ops.
 // examples/oracle.rs has the same operations, file names and formats.
 package main
 
@@ -14,6 +14,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"github.com/dobbo-ca/pdf-go/pkg/api"
 	"github.com/dobbo-ca/pdf-go/pkg/font"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu"
+	pdffont "github.com/dobbo-ca/pdf-go/pkg/pdfcpu/font"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/form"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/model"
 	"github.com/dobbo-ca/pdf-go/pkg/pdfcpu/types"
@@ -761,7 +763,97 @@ func fontInstall(out string) {
 	result(out, name, c, "fontmetrics", "out", func() ([]byte, error) {
 		return fontMetrics(root)
 	})
+	result(out, name, c, "fontembed", "out", func() ([]byte, error) {
+		return fontEmbed(root)
+	})
 	flush(out, name, c)
+}
+
+// fontEmbed makes a Type 0 Roboto font in a blank document, fills it with text and updates it
+// twice (the second time the used glyphs of the first come from the ToUnicode CMap), dumping
+// every object after each step. The subset prefix, which is random, is replaced.
+func fontEmbed(root string) ([]byte, error) {
+	const name = "Roboto-Regular"
+	ctx := context.Background()
+	conf, _, err := model.InitializeConfiguration(root)
+	if err != nil {
+		return nil, err
+	}
+	x, err := pdfcpu.CreateXRefTableWithRootDict()
+	if err != nil {
+		return nil, err
+	}
+	x.Conf = conf
+	ir, err := pdffont.EnsureFontDict(ctx, x, name, "", "", false, nil)
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	dumpObjects(&b, x, "created")
+	fonts := map[string]types.IndirectRef{name: *ir}
+	for i, texts := range [][]string{{"Hello World", "Sch\u00f6ne Gr\u00fc\u00dfe \u2013 \u20ac 5"}, {"\u00c0\u00c9\u00f1\u011e abc"}} {
+		delete(x.UsedGIDs, name)
+		for _, s := range texts {
+			out, err := model.PrepBytes(ctx, x, s, name, true, false, false)
+			if err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(&b, "prep .%s\n", hx([]byte(out)))
+		}
+		if err := pdffont.UpdateUserfonts(ctx, x, fonts); err != nil {
+			return nil, err
+		}
+		dumpObjects(&b, x, fmt.Sprintf("update %d", i+1))
+	}
+	return b.Bytes(), nil
+}
+
+var subsetPrefix = regexp.MustCompile(`[A-Z]{6}\+Roboto`)
+
+// withLength1 is o with a stream's Length1 set to the length of its content. pdf-go keeps the
+// old value when it updates an embedded font; pdf-rs writes the right one. Only this key is
+// changed.
+func withLength1(o types.Object) types.Object {
+	sd, ok := o.(types.StreamDict)
+	if !ok {
+		return o
+	}
+	if _, found := sd.Dict["Length1"]; !found {
+		return o
+	}
+	d := maps.Clone(sd.Dict)
+	d["Length1"] = types.Integer(len(sd.Content))
+	sd.Dict = d
+	return sd
+}
+
+// dumpObjects is every object in use: its PDFString, and for a stream the length and hash of
+// its raw bytes and its content in hex, or for a font file its hash and table directory.
+func dumpObjects(b *bytes.Buffer, x *model.XRefTable, step string) {
+	fmt.Fprintf(b, "step %s\n", step)
+	for _, nr := range slices.Sorted(maps.Keys(x.Table)) {
+		e := x.Table[nr]
+		if e.Free || e.Object == nil {
+			continue
+		}
+		s := subsetPrefix.ReplaceAllString(withLength1(e.Object).PDFString(), "ABCDEF+Roboto")
+		fmt.Fprintf(b, "obj %d %s\n", nr, s)
+		sd, ok := e.Object.(types.StreamDict)
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(b, "raw %s\n", hs(sd.Raw))
+		bb := sd.Content
+		if !bytes.HasPrefix(bb, []byte{0, 1, 0, 0}) {
+			fmt.Fprintf(b, "content %s\n", hx(bb))
+			continue
+		}
+		fmt.Fprintf(b, "file %s\n", hs(bb))
+		for i := range int(binary.BigEndian.Uint16(bb[4:])) {
+			t := bb[12+16*i:]
+			fmt.Fprintf(b, "table %s %08x %d\n", t[:4], binary.BigEndian.Uint32(t[4:]), binary.BigEndian.Uint32(t[12:]))
+		}
+	}
 }
 
 // metricsTexts are the strings of the fontmetrics op (examples/oracle.rs has the same ones).
