@@ -222,9 +222,8 @@ fn each_step_stops_at_a_cancelled_flag() {
     let never = AtomicBool::new(false);
     let set = AtomicBool::new(true);
     let env = WriteEnv::parity();
-    let cancelled = |e: Option<Error>| {
-        matches!(e.as_ref().map(Error::root), Some(Error::Cancelled))
-    };
+    let cancelled =
+        |e: Option<Error>| matches!(e.as_ref().map(Error::root), Some(Error::Cancelled));
 
     let read = api::read_validate_and_optimize(&data, &config(), &set);
     assert!(cancelled(read.err()));
