@@ -5,6 +5,12 @@ class, the same limit rules. The parity job ([parity.md](parity.md)) checks that
 corpus. This page lists where the Rust API or behaviour differs on purpose, and what is known not
 to match yet.
 
+## Refused input
+
+- **`/Encrypt` that is not an indirect reference.** pdf-go ignores a dictionary written directly in
+  the trailer and reads the file as if it is not encrypted, so a write can drop `/Encrypt` and keep
+  the ciphertext. pdf-rs refuses the file (`Error::UnsupportedEncryption`).
+
 ## API
 
 - **Bytes in, bytes out.** Go takes an `io.ReadSeeker` and writes to an `io.Writer`; pdf-rs takes
