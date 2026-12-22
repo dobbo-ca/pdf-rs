@@ -16,6 +16,7 @@ use crate::api;
 use crate::config::{Cmd, Config};
 use crate::env::WriteEnv;
 use crate::error::Error;
+use crate::ledger::Bytes;
 use crate::model::{Context, Version, XRefTable};
 use crate::object::string::encode_name;
 use crate::object::{Dict, Object};
@@ -602,12 +603,20 @@ fn dropped_rights_are_not_written() {
 
     for drop_rights in [false, true] {
         let mut ctx = api::read_validate_and_optimize(&data, &cfg, &cancel).unwrap();
+        // An empty XFA stream: validation refuses an empty XFA array.
+        let mut xfa = ctx
+            .xref
+            .new_stream_dict_for_buf(Bytes::new(Vec::new(), 0, None));
+        xfa.content = None;
+        xfa.encode(ctx.xref.mem(), &cancel).unwrap();
+        let xfa = Object::Stream(Box::new(xfa));
+        let xfa = ctx.xref.insert_object(xfa).unwrap();
         let form = ctx.xref.form.as_mut().unwrap();
         assert!(
             form.find(b"SigFlags").is_none(),
             "the sample must be unsigned"
         );
-        form.set(b"XFA", Object::Array(Vec::new()));
+        form.set(b"XFA", Object::Ref(r(xfa)));
         let form = form.clone();
         let perms = dict(&[("UR3", Object::Dict(dict(&[("Type", Object::name("Sig"))])))]);
         let root = ctx.xref.catalog_mut().unwrap();
