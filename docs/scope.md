@@ -26,7 +26,7 @@ pdf-go packages in scope:
 | `pkg/pdfcpu/validate` | 27,758 | about 30,000 with the api layer; about 27,000 of the package itself | relaxed-mode validation |
 | `pkg/filter` + `internal/filter/lzw` | 1,561 + 510 | about 1,300 decode, plus Flate encode | stream filters |
 | `pkg/pdfcpu/font` | 1,886 | about 40 (`Name`, `ErrCorruptFontDict`) | used by optimize and validate |
-| `pkg/font` | — | `install.go`, `metrics.go` | TTF parse and install of the embedded Roboto only; subsetting and user fonts are not ported |
+| `pkg/font` | — | `install.go`, `metrics.go` | TTF parse, install and subsetting of the embedded Roboto only; user fonts are not ported |
 | small support packages | — | about 400 | `fault`, `scan`, `safemath`, `internal/contextutil`, `internal/streamlimit`, `pkg/log` (as no-op guards) |
 
 Approximate Go lines in scope:
@@ -366,7 +366,7 @@ pdf-rs does not port any of the following.
 - `pkg/pdfcpu/sign` and `pkcs7`; certificates (certificate*.go)
 - `pkg/pdfcpu/primitives`, `create`, `draw`, `color`, `format`, `matrix`, and of `pkg/pdfcpu/form` all but the form export and the button fill (export.go, fill.go without text, choice and images, the helpers of form.go that they use; with `primitives/date.go`, `FieldFlags` and `CalcCheckBoxASNames`, which they need, in `src/form`)
 - `pkg/pdfcpu/font`, except `Name` and `ErrCorruptFontDict`
-- `pkg/font`, except the parse and install path (`install.go`, `metrics.go`) for the embedded Roboto
+- `pkg/font`, except the parse, install and subset path (`install.go`, `metrics.go`) for the embedded Roboto
 - `internal/corefont`, `internal/netutil`, `internal/inputlimit`, `internal/fileutil`
 - `pkg/samples`, `pkg/testdata`
 

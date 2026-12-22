@@ -96,6 +96,9 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
   repository. There is no font directory, no gob file, no user font and no name sanitising, and
   Roboto is there under every configuration (Go has none with a stateless configuration).
 - `TTFLight` is shared by reference, so there is no clone, and its maps cannot be nil.
+- The subsetter takes the font bytes, not a font name, and refuses a rebuilt `glyf` over the
+  table cap while it builds it (Go refuses it when it writes the font). It checks the cancel flag
+  for every glyph.
 - A parse error has the class `Corrupt`, ending in `invalid font data` where Go wraps
   `ErrInvalidFontData`.
 

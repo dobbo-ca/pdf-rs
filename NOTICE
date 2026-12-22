@@ -200,11 +200,13 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/font/ttf.rs               pkg/font/install.go (table directory, table parsers, install and
                                   createTTF), install_test.go, cmap_segment_order_test.go,
                                   install_error_handling_test.go
+    src/font/subset.rs            pkg/font/install.go (ttfTables, the glyf/loca subsetter and
+                                  subsetWithReader), install_error_handling_test.go
     src/font/metrics.rs           pkg/font/metrics.go (TTFLight and its validation),
                                   metrics_error_handling_test.go
     examples/oracle.rs            the parity operations of tests/parity/go/oracle (read, pages,
                                   streams, budget, encode, images, validate, rvo, formexport, formfill, propsadd, props,
-                                  write, writeopt, build, fontinstall: pkg/api/api.go ReadContext,
+                                  write, writeopt, build, fontinstall, fontsubset: pkg/api/api.go ReadContext,
                                   Validate, ReadValidateAndOptimize, Properties, WriteContext,
                                   model/xreftable.go PageDict, DecodeStream, NewStreamDictForBuf,
                                   pkg/pdfcpu/createContext.go, pkg/font/repository.go)

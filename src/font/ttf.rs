@@ -99,7 +99,7 @@ impl Ttf {
 /// One table as read: the directory fields and the bytes, padded to four (Go `table`).
 pub(super) struct Table {
     pub(super) chksum: u32,
-    /// Set by `createTTF`; the subsetter reads it.
+    /// Set by `createTTF` and the subsetter's table copy, as in Go.
     #[allow(dead_code)]
     pub(super) off: u32,
     pub(super) size: u32,
@@ -158,7 +158,7 @@ fn alloc_zeroed(n: usize) -> Result<Vec<u8>, Error> {
 }
 
 /// A copy of `src`, or `Error::OutOfMemory`.
-fn copy_bytes(src: &[u8]) -> Result<Vec<u8>, Error> {
+pub(super) fn copy_bytes(src: &[u8]) -> Result<Vec<u8>, Error> {
     let mut v = Vec::new();
     v.try_reserve_exact(src.len())?;
     v.extend_from_slice(src);
@@ -173,13 +173,13 @@ fn put(bb: &mut [u8], off: usize, src: &[u8]) {
     }
 }
 
-fn tag_str(tag: &[u8]) -> String {
+pub(super) fn tag_str(tag: &[u8]) -> String {
     String::from_utf8_lossy(tag).into_owned()
 }
 
 /// Go's `%q` of a byte string.
 // ponytail: non-ASCII is escaped byte by byte; Go prints printable Unicode literally.
-fn go_quote(bytes: &[u8]) -> String {
+pub(super) fn go_quote(bytes: &[u8]) -> String {
     let mut out = String::from("\"");
     for &b in bytes {
         match b {
@@ -876,7 +876,7 @@ pub(super) fn parse(tags: &Tables, tag: &str, fd: &mut Ttf) -> Result<(), Error>
 }
 
 /// `validateSFNTHeader`.
-fn validate_sfnt_header(header: &[u8]) -> Result<(), Error> {
+pub(super) fn validate_sfnt_header(header: &[u8]) -> Result<(), Error> {
     if header.len() != 12 {
         let n = header.len();
         return fail!("font header: expected 12 bytes, got {n}");
