@@ -129,10 +129,12 @@ func gen(dataDir, outDir string) {
 
 // fillSidecar writes `<name>.fill` for a form sample (a file under samples/form): one line
 // `kind<TAB>name<TAB>value` per check box (the opposite of its value, `true` or `false`), per
-// radio button group (its last option), per text field (`Parity ` and its name) and per date field
-// (`2000-01-02`), by field name. The formfill op of both oracles reads it. A widget with more than
-// one appearance state other than Off (in its down appearance or in its normal one) makes the Go
-// fill pick one at random, so it is reported as `MULTISTATE <name>` and the generation fails.
+// radio button group (its last option), per text field (`Parity ` and its name), per date field
+// (`2000-01-02`), per combo box (its last option) and per list box (its last option, after the
+// first one if it allows several), by field name. The formfill op of both oracles reads it. A
+// widget with more than one appearance state other than Off (in its down appearance or in its
+// normal one) makes the Go fill pick one at random, so it is reported as `MULTISTATE <name>` and
+// the generation fails.
 func (g *generator) fillSidecar(name string, data []byte) {
 	if !strings.HasPrefix(name, "samples__form__") {
 		return
@@ -172,6 +174,21 @@ func (g *generator) fillSidecar(name string, data []byte) {
 		if usable(df.Name) {
 			fmt.Fprintf(&b, "date\t%s\t2000-01-02\n", df.Name)
 		}
+	}
+	for _, cb := range f.ComboBoxes {
+		if usable(cb.Name) && len(cb.Options) > 0 && usable(cb.Options[len(cb.Options)-1]) {
+			fmt.Fprintf(&b, "combo\t%s\t%s\n", cb.Name, cb.Options[len(cb.Options)-1])
+		}
+	}
+	for _, lb := range f.ListBoxes {
+		if !usable(lb.Name) || len(lb.Options) == 0 || !usable(lb.Options[len(lb.Options)-1]) {
+			continue
+		}
+		values := lb.Options[len(lb.Options)-1]
+		if lb.Multi && len(lb.Options) > 1 && usable(lb.Options[0]) {
+			values = lb.Options[0] + "\t" + values
+		}
+		fmt.Fprintf(&b, "list\t%s\t%s\n", lb.Name, values)
 	}
 	if multi {
 		fatalf("MULTISTATE in %s", name)

@@ -6,8 +6,10 @@
 //! The in-memory documents are tables as in `tests.rs`. The widgets of the pages that validation
 //! records are set by hand.
 
+use super::field::{Cx, parse_choice_options};
 use super::fill::{
-    FieldType, calc_check_box_as_names, fill_check_box, fill_radio_button_group, fill_radio_buttons,
+    FieldType, calc_check_box_as_names, fill_check_box, fill_radio_button_group,
+    fill_radio_buttons, update_list_box_values,
 };
 use super::tests::{ap, dict, put, r, refs, table, widget};
 use super::*;
@@ -415,15 +417,13 @@ fn fill_locks_and_unlocks() {
     assert_eq!(flags_of(&mut ctx.xref, 10), Some(0));
 }
 
-/// A pushbutton has no value, and a combo box that the form has an entry for is not supported.
+/// A pushbutton has no value.
 #[test]
-fn fill_skips_pushbuttons_and_refuses_choices() {
-    let mut x = table(&[30, 31], &[&[30, 31]]);
+fn fill_skips_pushbuttons() {
+    let mut x = table(&[30], &[&[30]]);
     let push = widget("Btn", "p", &[("Ff", Object::Integer(flags::PUSHBUTTON))]);
     put(&mut x, 30, push);
-    let ff = ("Ff", Object::Integer(flags::COMBO));
-    put(&mut x, 31, widget("Ch", "c", &[ff]));
-    set_widgets(&mut x, 1, &[30, 31]);
+    set_widgets(&mut x, 1, &[30]);
     let mut ctx = context(x);
 
     let entry = check_box("30", true, false);
@@ -432,18 +432,6 @@ fn fill_skips_pushbuttons_and_refuses_choices() {
         ..Form::default()
     };
     assert_eq!(fill(&mut ctx, &form), Ok(false));
-
-    let combo = ComboBox {
-        id: "31".to_string(),
-        value: "y".to_string(),
-        ..ComboBox::default()
-    };
-    let form = Form {
-        combo_boxes: vec![combo],
-        ..Form::default()
-    };
-    let e = fill(&mut ctx, &form).unwrap_err();
-    assert_eq!(e.class(), "unsupported-resource", "{e}");
 }
 
 /// The errors of a missing form and a cancelled flag.
@@ -851,5 +839,187 @@ fn fill_text_and_date_errors_name_their_phase() {
             let e = fill(&mut ctx, &form).unwrap_err().to_string();
             assert_eq!(e.matches(what).count(), 1, "{e}");
         }
+    }
+}
+
+fn strings(a: &[&str]) -> Object {
+    Object::Array(a.iter().map(Object::string).collect())
+}
+
+/// The choice field 10 of `text_table` with the flags `ff`, the options `opts` and `extra`.
+fn choice_table(ff: i64, opts: &[&str], extra: &[(&str, Object)]) -> XRefTable {
+    let mut entries = vec![
+        ("FT", Object::name("Ch")),
+        ("Ff", Object::Integer(ff)),
+        ("Opt", strings(opts)),
+    ];
+    entries.extend_from_slice(extra);
+    text_table(&entries)
+}
+
+fn combo(value: &str, locked: bool) -> Form {
+    let field = ComboBox {
+        id: "10".to_string(),
+        value: value.to_string(),
+        locked,
+        ..ComboBox::default()
+    };
+    Form {
+        combo_boxes: vec![field],
+        ..Form::default()
+    }
+}
+
+fn list(values: &[&str]) -> Form {
+    let field = ListBox {
+        id: "10".to_string(),
+        values: values.iter().map(ToString::to_string).collect(),
+        ..ListBox::default()
+    };
+    Form {
+        list_boxes: vec![field],
+        ..Form::default()
+    }
+}
+
+/// Whether the object 10 has the entry `key`.
+fn has(x: &mut XRefTable, key: &[u8]) -> bool {
+    let d = x.dereference_dict_ref(r(10)).unwrap().unwrap();
+    d.find(key).is_some()
+}
+
+/// The `I` of the object 10.
+fn indices(x: &mut XRefTable) -> Vec<i64> {
+    let d = x.dereference_dict_ref(r(10)).unwrap().unwrap();
+    let a = d.array_entry(b"I").unwrap();
+    a.iter()
+        .map(|o| match o {
+            Object::Integer(i) => *i,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The border of a choice widget without one.
+const NO_BORDER: &str = "q 0.00 0.00 0.00 RG 0.00 w 0.00 0.00 100.00 20.00 re s Q ";
+
+/// A combo box: a new value alone makes no appearance, locking makes it, unlocking removes it,
+/// and a value that is no option removes `V` and `I`.
+#[test]
+fn fill_combo_box() {
+    let mut ctx = context(choice_table(flags::COMBO, &["a", "b"], &[]));
+    assert_eq!(fill(&mut ctx, &combo("b", false)), Ok(true));
+    assert_eq!(indices(&mut ctx.xref), [1]);
+    assert!(!has(&mut ctx.xref, b"AP"));
+
+    assert_eq!(fill(&mut ctx, &combo("b", true)), Ok(true));
+    let (_, content, font) = appearance(&mut ctx.xref, 10);
+    let want = format!(
+        "{NO_BORDER}/Tx BMC q 1 1 98.00 18.00 re W n BT /Helv 12 Tf 0.00 0.00 0.00 RG \
+         0.00 0.00 0.00 rg 2.00 5.76 Td (b) Tj ET Q EMC "
+    );
+    assert_eq!((content, font), (want, r(40)));
+
+    assert_eq!(fill(&mut ctx, &combo("z", false)), Ok(true));
+    for key in [b"AP".as_slice(), b"I", b"V"] {
+        assert!(!has(&mut ctx.xref, key));
+    }
+}
+
+/// A multiple selection list box: the selected options are highlighted below the text.
+#[test]
+fn fill_list_box() {
+    let mut ctx = context(choice_table(flags::MULTISELECT, &["a", "b", "c"], &[]));
+    assert_eq!(fill(&mut ctx, &list(&["a", "c"])), Ok(true));
+    assert_eq!(indices(&mut ctx.xref), [0, 2]);
+    let (n, content, _) = appearance(&mut ctx.xref, 10);
+    let want = format!(
+        "{NO_BORDER}/Tx BMC q 1 1 98.00 18.00 re W n \
+         0.60 0.76 0.85 rg 1 6.13 98.00 13.87 re f \
+         0.60 0.76 0.85 rg 1 -21.62 98.00 13.87 re f \
+         BT /Helv 12 Tf 0.00 0.00 0.00 RG 0.00 0.00 0.00 rg 2.00 8.83 Td (a) Tj ET \
+         BT 2.00 -5.04 Td (b) Tj ET BT 2.00 -18.92 Td (c) Tj ET Q EMC {NO_BORDER}"
+    );
+    assert_eq!(content, want);
+
+    assert_eq!(fill(&mut ctx, &list(&["a", "c"])), Ok(false));
+    assert_eq!(fill(&mut ctx, &list(&["b"])), Ok(true));
+    let (m, content, _) = appearance(&mut ctx.xref, 10);
+    assert_eq!((m, content.matches(" re f ").count()), (n, 1));
+}
+
+/// `TestFillFormClearsSingleSelectListBox`.
+#[test]
+fn fill_clears_single_select_list_box() {
+    let selected = Object::Array(vec![Object::Integer(0)]);
+    let extra = [("I", selected), ("V", Object::string("a"))];
+    let mut ctx = context(choice_table(0, &["a", "b"], &extra));
+    assert_eq!(fill(&mut ctx, &list(&[])), Ok(true));
+    for key in [b"I".as_slice(), b"V"] {
+        assert!(!has(&mut ctx.xref, key));
+    }
+}
+
+/// Each kid gets an appearance, one that is a reference and a direct one in an indirect `Kids`.
+#[test]
+fn fill_list_box_kids() {
+    let kid = dict(&[
+        ("Subtype", Object::name("Widget")),
+        ("Parent", Object::Ref(r(10))),
+        ("Rect", rect(50, 20)),
+    ]);
+    let mut x = choice_table(0, &["a"], &[("Kids", Object::Ref(r(22)))]);
+    put(&mut x, 21, kid.clone());
+    let kids = vec![Object::Ref(r(21)), Object::Dict(kid)];
+    x.table.insert(22, Entry::gen0(Object::Array(kids)));
+    x.size = Some(41);
+    set_widgets(&mut x, 1, &[21]);
+    let mut ctx = context(x);
+
+    assert_eq!(fill(&mut ctx, &list(&["a"])), Ok(true));
+    let (_, content, _) = appearance(&mut ctx.xref, 21);
+    assert!(content.contains("1 1 48.00 18.00 re W n "), "{content}");
+    let array = Object::Ref(r(22));
+    let kids = ctx.xref.dereference_array(&array).unwrap();
+    let Some(Object::Dict(direct)) = kids.and_then(|a| a.get(1).cloned()) else {
+        panic!("no direct kid");
+    };
+    assert!(direct.find(b"AP").is_some());
+}
+
+/// `TestRootFillAppearanceErrorsIncludePhase`, for combo and list boxes.
+#[test]
+fn fill_choice_errors_name_their_phase() {
+    let mut bad_rect = rect(10, 10);
+    if let Object::Array(a) = &mut bad_rect {
+        a[0] = Object::string("invalid");
+    }
+    for (ff, form) in [(flags::COMBO, combo("a", true)), (0, list(&["a"]))] {
+        let extra = [("Rect", bad_rect.clone())];
+        let mut ctx = context(choice_table(ff, &["a"], &extra));
+        let e = fill(&mut ctx, &form).unwrap_err().to_string();
+        assert_eq!(e.matches("appearance:").count(), 1, "{e}");
+    }
+}
+
+/// `TestChoiceSelectionIndices`: blank options keep their positions.
+#[test]
+fn choice_selection_indices() {
+    let opt = strings(&["", "a", "", "b"]);
+    let cancel = AtomicBool::new(false);
+    let cases: [(bool, &[&str], &[usize]); 4] = [
+        (false, &[""], &[0]),
+        (false, &["b"], &[3]),
+        (true, &["a", "b"], &[1, 3]),
+        (false, &[], &[]),
+    ];
+    for (multi, values, want) in cases {
+        let mut x = XRefTable::new(Config::default());
+        let mut d = dict(&[("Opt", opt.clone())]);
+        let opts = parse_choice_options(&mut x, &d).unwrap();
+        let cx = Cx::new(x.mem(), &cancel);
+        let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+        let ind = update_list_box_values(&cx, multi, &mut d, &opts, &values).unwrap();
+        assert_eq!(ind, want, "{values:?}");
     }
 }

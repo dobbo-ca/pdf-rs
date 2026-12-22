@@ -1,17 +1,16 @@
-//! `FillForm` for the button, text and date fields of a form (Go: pkg/pdfcpu/form/fill.go:
-//! `FillDetails` (the JSON branch) :463-515, `matchingRadioButtonState` to `fillBtn` :517-776,
-//! `fillDateField` to `fillTx` :998-1168, `fillField` :1170, `fillWidgetAnnots` :1193,
-//! `setupFillFonts` :1258, `FillForm` :1300 and `fillFormPages` :1357; export.go: the
-//! `*ValueAndLock` lookups :156-227; form.go: `lockFormField` :2015, `unlockFormField` :2193 and
-//! `updateFieldLock` :2204; primitives/checkBox.go: `CalcCheckBoxASNames` :761;
-//! pkg/api/form.go: `dropFormRights` :577). The appearances of text and date fields are in
-//! `ap_text.rs`, their fonts in `da.rs`.
+//! `FillForm` (Go: pkg/pdfcpu/form/fill.go: `FillDetails` (the JSON branch) :463-515,
+//! `matchingRadioButtonState` to `fillCh` :517-996, `fillDateField` to `fillTx` :998-1168,
+//! `fillField` :1170, `fillWidgetAnnots` :1193, `setupFillFonts` :1258, `FillForm` :1300 and
+//! `fillFormPages` :1357; export.go: the `*ValueAndLock` lookups :156-227; form.go:
+//! `forEachChoiceWidget` to `deleteChoiceAP` :1687-1731, `lockFormField` :2015,
+//! `unlockFormField` :2193 and `updateFieldLock` :2204; primitives/checkBox.go:
+//! `CalcCheckBoxASNames` :761; pkg/api/form.go: `dropFormRights` :577). The appearances of text
+//! and date fields are in `ap_text.rs`, those of choice fields in `ap_choice.rs`, their fonts in
+//! `da.rs`.
 //!
 //! The values come from a typed [`Form`], as the JSON branch of `FillDetails` reads them from the
-//! decoded one, so there is no data format or callback. This port fills check boxes, radio
-//! button groups, text fields and date fields. A combo box or list box field that has an entry
-//! in the form is an [`Error::UnsupportedResource`]; one without an entry is left alone, as in
-//! Go. There are no images and no `NeedAppearances` here.
+//! decoded one, so there is no data format or callback. A field without an entry in the form is
+//! left alone, as in Go. There are no images and no `NeedAppearances` here.
 //!
 //! Go changes the field dictionary and the kids through the maps that it holds. Here the field
 //! dictionary is a copy that the fill changes and stores back when a field changed; a kid that is
@@ -25,18 +24,19 @@
 //! widget has one state other than `Off`.
 
 use super::Form;
+use super::ap_choice::{ensure_combo_box_ap, ensure_list_box_ap};
 use super::ap_text::{Input, ensure_date_field_ap, ensure_text_field_ap};
 use super::da::{Fonts, setup_fill_fonts};
 use super::export::{extract_date_format, locate_apn};
 use super::field::{
     Cx, fields, flags, form_field_flags, get_v, inherited_field_flags, is_field,
-    is_radio_button_group, parse_options,
+    is_radio_button_group, parse_choice_options, parse_options, parse_string_literal_array,
 };
 use crate::annotation::AnnotationType;
 use crate::env::WriteEnv;
 use crate::error::Error;
 use crate::font::dict;
-use crate::model::{Context, XRefTable};
+use crate::model::{Context, EntryObject, XRefTable};
 use crate::object::string::decode_name;
 use crate::object::text::escaped_utf16_string;
 use crate::object::{Dict, Object, Ref};
@@ -556,27 +556,216 @@ fn fill_tx(
     Ok(())
 }
 
-/// `fillCh` as far as the lookup of the new value. Go keeps blank options here, which changes
-/// no error.
-fn fill_ch(
+/// `forEachChoiceWidget`: `f` on every widget of the choice field `d`, which is `d` itself if it
+/// has no kids. A kid that is a reference is changed in the table, a direct one in the `Kids`
+/// array that holds it.
+fn for_each_choice_widget(
     x: &mut XRefTable,
-    form: &Form,
-    d: &Dict,
-    id: &str,
-    name: &str,
-    ff: Option<i64>,
+    cx: &Cx<'_>,
+    d: &mut Dict,
+    mut f: impl FnMut(&mut XRefTable, &mut Dict) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    parse_options(x, d)?;
-
-    let ft = if ff.is_some_and(|f| f & flags::COMBO != 0) {
-        FieldType::ComboBox
-    } else {
-        FieldType::ListBox
+    let entry = d.find(b"Kids").cloned();
+    let kids = match &entry {
+        Some(o) => x
+            .dereference_array(o)
+            .map_err(|e| e.context("entry Kids"))?
+            .cloned(),
+        None => None,
     };
-    if form.fill_details(id, name, ft).is_some() {
-        return Err(Error::UnsupportedResource);
+    let kids = kids.unwrap_or_default();
+    if kids.is_empty() {
+        return f(x, d);
+    }
+    for (i, o) in kids.iter().enumerate() {
+        cx.check()?;
+        let widget = x
+            .dereference_dict(o)
+            .map_err(|e| e.context(format!("kid {}: dereference", i + 1)))?;
+        let Some(mut widget) = widget.filter(|w| !w.is_empty()).cloned() else {
+            continue;
+        };
+        f(x, &mut widget).map_err(|e| e.context(format!("kid {}", i + 1)))?;
+        if let Object::Ref(r) = *o {
+            if let Some(stored) = x.dereference_dict_mut(r)? {
+                *stored = widget;
+            }
+            continue;
+        }
+        let array = match entry {
+            Some(Object::Ref(r)) => match x.entry_mut(r.num).map(|e| &mut e.object) {
+                Some(Some(EntryObject::Obj(a))) => Some(a),
+                _ => None,
+            },
+            _ => d.find_mut(b"Kids"),
+        };
+        if let Some(Object::Array(a)) = array
+            && let Some(slot) = a.get_mut(i)
+        {
+            *slot = Object::Dict(widget);
+        }
     }
     Ok(())
+}
+
+/// `fillComboBox`. As in Go, a new value alone changes no appearance: one is made when the field
+/// gets locked, and removed when it gets unlocked.
+fn fill_combo_box(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    form: &Form,
+    d: &mut Dict,
+    id: &str,
+    name: &str,
+    opts: &[String],
+    locked: bool,
+    fonts: &mut Fonts,
+    ok: &mut bool,
+) -> Result<(), Error> {
+    let Some((vv, lock)) = form.fill_details(id, name, FieldType::ComboBox) else {
+        return Ok(());
+    };
+    let (da, _) = x
+        .dereference_string_entry(d, b"DA")
+        .map_err(|e| e.context("entry DA"))?;
+
+    let v_new = vv.into_iter().next().unwrap_or_default();
+    if update_field_lock(x, d, locked, lock)? {
+        let done = if lock {
+            for_each_choice_widget(x, cx, d, |x, w| {
+                ensure_combo_box_ap(x, cx, w, &v_new, da.as_deref(), fonts)
+            })
+        } else {
+            for_each_choice_widget(x, cx, d, |_, w| {
+                w.delete(b"AP");
+                Ok(())
+            })
+        };
+        done.map_err(|e| e.context("appearance"))?;
+        *ok = true;
+    }
+
+    let (v_old, _) = x
+        .dereference_string_entry(d, b"V")
+        .map_err(|e| e.context("entry V"))?;
+    if v_new == v_old.unwrap_or_default() {
+        return Ok(());
+    }
+
+    let v = escaped_utf16_string(v_new.as_bytes())?;
+    if let Some(i) = opts.iter().position(|o| *o == v_new) {
+        d.set(b"I", Object::Array(vec![Object::Integer(i as i64)]));
+        d.set(b"V", Object::String(v));
+    } else {
+        d.delete(b"I");
+        d.delete(b"V");
+    }
+    *ok = true;
+    Ok(())
+}
+
+/// `updateListBoxValues`: sets `V` and `I` of `d` to the values `v_new` (the first one unless
+/// `multi`) and returns the positions of those that are options.
+pub(super) fn update_list_box_values(
+    cx: &Cx<'_>,
+    multi: bool,
+    d: &mut Dict,
+    opts: &[String],
+    v_new: &[String],
+) -> Result<Vec<usize>, Error> {
+    let take = if multi { v_new.len() } else { 1 };
+    let mut ind = Vec::new();
+    let mut strings = Vec::new();
+    for v in v_new.iter().take(take) {
+        cx.check()?;
+        strings.push(Object::String(escaped_utf16_string(v.as_bytes())?));
+        if let Some(i) = opts.iter().position(|o| o == v) {
+            ind.push(i);
+        }
+    }
+    let value = if multi {
+        (!strings.is_empty()).then(|| Object::Array(strings))
+    } else {
+        strings.pop().filter(|_| !ind.is_empty())
+    };
+    if let Some(value) = value {
+        let indices = ind.iter().map(|&i| Object::Integer(i as i64)).collect();
+        d.set(b"I", Object::Array(indices));
+        d.set(b"V", value);
+    } else {
+        d.delete(b"I");
+        d.delete(b"V");
+    }
+    Ok(ind)
+}
+
+/// `fillListBox`. A field that was locked keeps its values.
+fn fill_list_box(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    form: &Form,
+    d: &mut Dict,
+    id: &str,
+    name: &str,
+    opts: &[String],
+    locked: bool,
+    ff: Option<i64>,
+    fonts: &mut Fonts,
+    ok: &mut bool,
+) -> Result<(), Error> {
+    let Some((v_new, lock)) = form.fill_details(id, name, FieldType::ListBox) else {
+        return Ok(());
+    };
+
+    let multi = ff.is_some_and(|f| f & flags::MULTISELECT != 0);
+    let v_old = if multi {
+        parse_string_literal_array(x, d, b"V")?
+    } else {
+        let (v, _) = x
+            .dereference_string_entry(d, b"V")
+            .map_err(|e| e.context("entry V"))?;
+        v.into_iter().collect()
+    };
+
+    if update_field_lock(x, d, locked, lock)? {
+        *ok = true;
+    }
+    if locked || v_old == v_new {
+        return Ok(());
+    }
+
+    let ind = update_list_box_values(cx, multi, d, opts, &v_new)?;
+    let (da, _) = x
+        .dereference_string_entry(d, b"DA")
+        .map_err(|e| e.context("entry DA"))?;
+    for_each_choice_widget(x, cx, d, |x, w| {
+        ensure_list_box_ap(x, cx, w, opts, &ind, da.as_deref(), fonts)
+    })
+    .map_err(|e| e.context("appearance"))?;
+    *ok = true;
+    Ok(())
+}
+
+/// `fillCh`: a combo box or a list box.
+fn fill_ch(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    form: &Form,
+    d: &mut Dict,
+    id: &str,
+    name: &str,
+    locked: bool,
+    ff: Option<i64>,
+    fonts: &mut Fonts,
+    ok: &mut bool,
+) -> Result<(), Error> {
+    let opts = parse_choice_options(x, d)?;
+
+    if ff.is_some_and(|f| f & flags::COMBO != 0) {
+        fill_combo_box(x, cx, form, d, id, name, &opts, locked, fonts, ok)
+    } else {
+        fill_list_box(x, cx, form, d, id, name, &opts, locked, ff, fonts, ok)
+    }
 }
 
 /// `fillField`: the field `d` of type `ft`.
@@ -595,7 +784,7 @@ fn fill_field(
 ) -> Result<(), Error> {
     match ft {
         b"Btn" => fill_btn(x, form, d, id, name, locked, ok),
-        b"Ch" => fill_ch(x, form, d, id, name, ff),
+        b"Ch" => fill_ch(x, cx, form, d, id, name, locked, ff, fonts, ok),
         b"Tx" => fill_tx(x, cx, form, d, id, name, locked, ff, fonts, ok),
         _ => Ok(()),
     }
@@ -713,12 +902,12 @@ fn fill_form_pages(
     Ok(ok)
 }
 
-/// `FillForm`: sets the check boxes, radio button groups, text fields and date fields of the form
-/// of `ctx` to the values of `form`, and locks or unlocks them as `form` says. A field is found
-/// by its `id` (the object numbers of its names, joined by dots) or, if it has one, its `name`,
-/// as `export_form` gives them. The widgets of a text or date field get an appearance stream
-/// that shows the value; a field that needs glyphs that its core font lacks is shown in Roboto.
-/// Returns whether anything changed.
+/// `FillForm`: sets the fields of the form of `ctx` to the values of `form`, and locks or unlocks
+/// them as `form` says. A field is found by its `id` (the object numbers of its names, joined by
+/// dots) or, if it has one, its `name`, as `export_form` gives them. The widgets of a text, date
+/// or list box field get an appearance stream that shows the value, those of a combo box one when
+/// the fill locks it. A text or date field that needs glyphs that its core font lacks is shown in
+/// Roboto. Returns whether anything changed.
 ///
 /// The document has to be read and validated, which sets the form, the page count and the
 /// widgets of the pages. A caller that wants a signed or rights-bearing document filled calls
@@ -727,10 +916,9 @@ fn fill_form_pages(
 /// `env` gives the random letters of the subset prefix of a font that the fill embeds.
 ///
 /// # Errors
-/// [`Error::Cancelled`] (checked per page and per widget), [`Error::UnsupportedResource`] for a
-/// combo box or list box field that `form` has an entry for, the errors of the lookups and of
-/// the fonts with the page, the field and the entry as context, the cycle and recursion errors
-/// of the field tree, [`Error::Alloc`] and the ledger's.
+/// [`Error::Cancelled`] (checked per page, per widget and per option), the errors of the lookups
+/// and of the fonts with the page, the field and the entry as context, the cycle and recursion
+/// errors of the field tree, [`Error::Alloc`] and the ledger's.
 pub fn fill_form(
     ctx: &mut Context,
     form: &Form,

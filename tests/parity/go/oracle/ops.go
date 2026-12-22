@@ -195,12 +195,13 @@ const (
 )
 
 // opFormFill is the sequence of a caller on the form of the input, with the sidecar of the input
-// (lines `kind<TAB>name<TAB>value`, of which only `checkbox` (`true` or `false`), `radio` (the
-// option), `text` and `date` are used): the form is read with FILLFORMFIELDS and exported, the
-// values of those fields are set from the sidecar by field name (the combo and list boxes are
-// dropped: the Rust fill does not fill them yet), then RemoveSignature, the removal of Perms and
-// XFA with the form as the direct AcroForm, FillForm, ValidateContext and WriteContext, and the
-// dump is of a read of the output. `refused` is a document without fields.
+// (lines `kind<TAB>name<TAB>value`: `checkbox` (`true` or `false`), `radio` (the option), `text`,
+// `date`, `combo` (the option; the lock is toggled, as only that makes or removes the appearance
+// of a combo box) and `list` (the options, tab separated)): the form is read with FILLFORMFIELDS
+// and exported, the values of the fields are set from the sidecar by field name, then
+// RemoveSignature, the removal of Perms and XFA with the form as the direct AcroForm, FillForm,
+// ValidateContext and WriteContext, and the dump is of a read of the output. `refused` is a
+// document without fields.
 func opFormFill(data []byte, conf *model.Configuration, side []byte) ([]byte, error) {
 	ctx, err := rvo(data, conf)
 	if err != nil {
@@ -214,7 +215,6 @@ func opFormFill(data []byte, conf *model.Configuration, side []byte) ([]byte, er
 		return []byte("refused\n"), nil
 	}
 	f := fg.Forms[0]
-	f.ComboBoxes, f.ListBoxes = nil, nil
 	for _, line := range strings.Split(string(side), "\n") {
 		p := strings.SplitN(line, "\t", 3)
 		if len(p) != 3 {
@@ -243,6 +243,18 @@ func opFormFill(data []byte, conf *model.Configuration, side []byte) ([]byte, er
 			for _, df := range f.DateFields {
 				if df.Name == p[1] {
 					df.Value = p[2]
+				}
+			}
+		case "combo":
+			for _, cb := range f.ComboBoxes {
+				if cb.Name == p[1] {
+					cb.Value, cb.Locked = p[2], !cb.Locked
+				}
+			}
+		case "list":
+			for _, lb := range f.ListBoxes {
+				if lb.Name == p[1] {
+					lb.Values = strings.Split(p[2], "\t")
 				}
 			}
 		}
