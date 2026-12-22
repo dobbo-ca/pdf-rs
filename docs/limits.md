@@ -105,6 +105,14 @@ its `Limits` still apply to it alone. A document that does not fit in what the o
 with `Error::Alloc`. The entry points without `_with_mem` make a fresh `Mem::new(&limits)`, as
 before.
 
+### Lazy image streams
+
+`api::read_lazy` (and `read_lazy_with_mem`) defer the bytes of `/Subtype /Image` streams. The read
+charges the declared `Length`, capped at the bytes left in the input, to the object read budget
+and to `max_stream_total_bytes`; it does not charge the ledger and does not check
+`max_stream_bytes`. `api::load_stream_raw` (and an image decode) charges only the ledger, until the
+loaded `StreamDict` drops, and checks `max_stream_bytes`; it charges neither budget again.
+
 ### Working-copy reserve
 
 Validation, the optimizer and the writer copy the object they are at (`resolve_entry`, the

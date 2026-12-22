@@ -21,7 +21,7 @@ dropping the document gives every charged byte back.
 
 | Target | Entry point | Also checks |
 |---|---|---|
-| `read` | `api::read`, then up to 8 `page_dict` calls | ledger |
+| `read` | `api::read`, then up to 8 `page_dict` calls; then `api::read_lazy` of the same input, up to 8 `page_dict` calls and `load_stream_raw` of up to 64 streams | ledger |
 | `read_validate` | `api::read_and_validate` | ledger |
 | `rvo` | `read_validate_and_optimize`; the last byte picks the command: validate, add properties (`properties_add`) or list properties (`properties`) | ledger |
 | `write_fallback` | `read_validate_and_optimize`, `write_context` with `WriteEnv::parity()`, then a read of the output | the output starts with `%PDF-` |

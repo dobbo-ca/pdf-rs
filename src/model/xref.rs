@@ -23,6 +23,8 @@ use crate::object::{
 };
 use crate::parse::ParsedCharge;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// The filter name of `FlateDecode` (pkg/filter/filter.go:34).
@@ -266,6 +268,22 @@ pub struct XRefTable {
     /// The working-copy reserve of the pass in progress: the heaviest copy path it covers and
     /// its charge, [`WORKING_COPIES`] times that (docs/limits.md, "Working-copy reserve").
     pub(crate) reserve: Option<(u64, Held)>,
+    /// The input of a lazy read ([`crate::read::read_lazy`]): image streams keep only their
+    /// offset and length, and their bytes are copied out of this on demand.
+    pub(crate) lazy_src: Option<LazySource>,
+    /// Whether a lazy read deferred any stream: Go's `LoadRaw` being set.
+    pub(crate) lazy_deferred: bool,
+}
+
+/// The shared input of a lazy read.
+#[derive(Clone)]
+pub struct LazySource(pub(crate) Arc<Vec<u8>>);
+
+/// Shows the size, never the content.
+impl fmt::Debug for LazySource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LazySource(len {})", self.0.len())
+    }
 }
 
 impl XRefTable {
@@ -328,6 +346,8 @@ impl XRefTable {
             budget: DecodedBudget::default(),
             objstm_state: BTreeMap::new(),
             reserve: None,
+            lazy_src: None,
+            lazy_deferred: false,
         }
     }
 
@@ -1089,6 +1109,34 @@ impl XRefTable {
         )
     }
 
+    /// `LoadStreamRaw`: copies the encoded bytes of a stream that a lazy read left unloaded into
+    /// `sd.raw`, under `max_stream_bytes` and the ledger. Nothing happens if `sd.raw` is set.
+    ///
+    /// # Errors
+    /// [`Error::Corrupt`] if the table has no lazy source or `sd` has no known positive length,
+    /// [`Error::Cancelled`], the errors of `read_stream_content`.
+    pub(crate) fn load_lazy_raw(
+        &self,
+        sd: &mut StreamDict,
+        cancel: &AtomicBool,
+    ) -> Result<(), Error> {
+        if sd.raw.is_some() {
+            return Ok(());
+        }
+        let Some(src) = &self.lazy_src else {
+            return Err(Error::Corrupt(
+                "load stream raw: stream bytes not deferred".to_string(),
+            ));
+        };
+        crate::read::stream::load_deferred_raw(
+            &src.0,
+            &self.mem,
+            lim(self.conf.limits.max_stream_bytes),
+            sd,
+            cancel,
+        )
+    }
+
     /// `DecodeImageStream`: [`XRefTable::decode_stream`] for images. Without
     /// `max_total_decode_bytes` images have no cumulative cap.
     ///
@@ -1099,6 +1147,10 @@ impl XRefTable {
         sd: &mut StreamDict,
         cancel: &AtomicBool,
     ) -> Result<(), Error> {
+        // Go's `XRefTable.LoadRaw` hook: the bytes of a stream a lazy read left unloaded.
+        if sd.raw.is_none() && sd.content.is_none() && self.lazy_deferred {
+            self.load_lazy_raw(sd, cancel)?;
+        }
         if self.conf.limits.max_total_decode_bytes == 0 {
             return sd.decode_with_limit(lim(self.conf.limits.decode_limit()), &self.mem, cancel);
         }

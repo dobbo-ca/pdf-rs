@@ -60,6 +60,8 @@ The "pdf-go definition" column is the line where the function is defined.
 | `CreateContext` | buildpages.go:385 | pkg/pdfcpu/createContext.go:87 |
 | `ExtractImage(c, ctx, sd, thumb=false, resourceID, objNr, stub=false)` | pdfdoc.go:1426 | pkg/pdfcpu/extract.go:511 |
 | `ColorSpaceComponents` | pdfdoc.go:1366, 1502 | pkg/pdfcpu/extract.go:273 |
+| `WithLazyImageStreams` | v0.12.0 pdfdoc.go:527 (`OpenLazy`) | pkg/pdfcpu/lazyimage.go:16 |
+| `LoadStreamRaw` | v0.12.0 pdfdoc.go:1499, 1520, 1526 | pkg/pdfcpu/lazyimage.go:22 |
 | `PropertiesAdd` | properties.go:44 | pkg/pdfcpu/property.go:30 |
 | `ErrWrongPassword` | encryptinfo.go:39 | pkg/pdfcpu/read.go:81 |
 

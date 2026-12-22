@@ -101,6 +101,9 @@
 //!   [`api::create_xref_table_with_root_dict_with_mem`] charge the caller's [`Mem`], so several
 //!   documents of one call share one peak, that `Mem`'s maximum; each document's `max_alloc` is
 //!   then not used.
+//! * Lazy image streams: [`api::read_lazy`] and [`api::read_lazy_with_mem`] take the input as an
+//!   `Arc<Vec<u8>>` and leave the bytes of image streams unloaded until [`api::load_stream_raw`]
+//!   or an image decode loads them (docs/go-differences.md).
 //! * The limit errors are [`Error::Limit`] (with a [`LimitKind`]), [`Error::DecodeLimit`],
 //!   [`Error::XRefObjectRange`] and [`Error::ImageLimit`]; [`Error::is_limit_exceeded`] and
 //!   [`Error::is_decode_limit_exceeded`] mirror Go's `errors.Is`.

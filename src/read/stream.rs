@@ -20,7 +20,7 @@ use crate::model::deref::type_name;
 use crate::object::{
     Array, Dict, Object, PdfFilter, StreamDict, array_copy_bytes, dict_copy_bytes,
 };
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn corrupt(msg: String) -> Error {
     Error::Corrupt(msg)
@@ -486,6 +486,73 @@ pub fn load_encoded_stream_content(
     Ok(())
 }
 
+/// `deferImageStream` (lazyimage.go:31): in a lazy read, charges the declared length of an
+/// unencrypted `/Subtype /Image` stream and reports that its bytes stay unread. A stream with no
+/// known positive length is not deferred (only a read can tell its length).
+///
+/// # Errors
+/// The errors of the `Subtype` and `Length` dereferences, the object read budget,
+/// `MaxStreamTotalBytes`.
+fn defer_image_stream(
+    rcx: &mut ReadCx<'_>,
+    ctx: &mut Context,
+    sd: &mut StreamDict,
+    fix_length: bool,
+) -> Result<bool, Error> {
+    if ctx.xref.lazy_src.is_none() || fix_length || !ctx.xref.enc_key.is_empty() {
+        return Ok(false);
+    }
+    // /Type is optional for an image XObject, so /Subtype /Image alone qualifies.
+    let (subtype, _) = ctx.xref.dereference_name_entry(&sd.dict, b"Subtype")?;
+    if subtype.as_deref() != Some(b"Image".as_slice()) {
+        return Ok(false);
+    }
+    ensure_indirect_stream_length(rcx, ctx, sd, false)?;
+    let Some(len) = sd.stream_length.filter(|&n| n > 0) else {
+        return Ok(false);
+    };
+    let file_size = i64::try_from(ctx.read_file_size()).unwrap_or(i64::MAX);
+    let n = len.min(file_size.saturating_sub(sd.stream_offset).max(0));
+    charge_object_read(rcx, n)?;
+    ctx.xref.charge_stream_bytes(n)?;
+    ctx.xref.lazy_deferred = true;
+    Ok(true)
+}
+
+/// `loadEncodedStreamContentCharged` with `charge` false (read.go:3352), for a stream that
+/// [`defer_image_stream`] left unread: copies its encoded bytes out of `src` into `sd.raw`. The
+/// declared length was charged to the object read budget and `MaxStreamTotalBytes` by the read;
+/// only `max_stream_bytes` and the ledger apply here.
+///
+/// # Errors
+/// [`Error::Cancelled`], [`Error::Corrupt`] for a stream without a positive length, the errors
+/// of [`read_stream_content`].
+pub(crate) fn load_deferred_raw(
+    src: &[u8],
+    mem: &Mem,
+    max_stream_bytes: i64,
+    sd: &mut StreamDict,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    let Some(len) = sd.stream_length.filter(|&n| n > 0) else {
+        return Err(corrupt(
+            "load stream raw: stream bytes not deferred".to_string(),
+        ));
+    };
+    let mut rd =
+        PosReader::at(src, sd.stream_offset).map_err(|e| e.context("position stream reader"))?;
+    let file_size = to_i64(src.len());
+    let available = file_size.saturating_sub(sd.stream_offset).max(0);
+    let raw = read_stream_content(&mut rd, mem, len, available, max_stream_bytes)
+        .map_err(|e| e.context("read stream content"))?;
+    sd.raw = Some(raw);
+    ensure_stream_length(sd, false);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Decrypting and decoding
 
@@ -647,6 +714,13 @@ pub fn load_stream_dict(
     gen_nr: i64,
     fix_length: bool,
 ) -> Result<(), Error> {
+    // A lazy read leaves the bytes of an image stream unread.
+    if defer_image_stream(rcx, ctx, sd, fix_length)
+        .map_err(|e| e.context(format!("stream obj#{obj_nr}: defer image content")))?
+    {
+        return Ok(());
+    }
+
     // Load encoded stream content for stream dicts into xRefTable entry.
     load_encoded_stream_content(rcx, ctx, sd, fix_length)
         .map_err(|e| e.context(format!("stream obj#{obj_nr}: load encoded content")))?;
@@ -777,6 +851,8 @@ fn is_xmpmeta(name: &str, attrs: &str) -> bool {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::model::xref::LazySource;
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
     fn ctx_for(input: &[u8]) -> Context {
@@ -1129,5 +1205,39 @@ mod tests {
         ));
         assert!(!is_xmp_document(b""));
         assert!(!is_xmp_document(b"\xff\xfe<x/>"));
+    }
+
+    // lazyimage.go:31: only an unencrypted image stream of a lazy read, read without a length
+    // repair, is deferred.
+    #[test]
+    fn defer_skips_encrypted_and_fix_length() {
+        let data = vec![0u8; 64];
+        let cancel = AtomicBool::new(false);
+        let mut rcx = ReadCx::new(&data, &cancel, 1 << 20);
+        let mut ctx = ctx_for(&data);
+        let mut sd = StreamDict::new(
+            dict(&[("Subtype", name("Image"))]),
+            0,
+            Some(10),
+            None,
+            Vec::new(),
+        );
+
+        // Not a lazy read.
+        assert!(!defer_image_stream(&mut rcx, &mut ctx, &mut sd, false).unwrap());
+        ctx.xref.lazy_src = Some(LazySource(Arc::new(data.clone())));
+        assert!(!defer_image_stream(&mut rcx, &mut ctx, &mut sd, true).unwrap());
+        ctx.xref.enc_key = vec![1];
+        assert!(!defer_image_stream(&mut rcx, &mut ctx, &mut sd, false).unwrap());
+        assert_eq!(rcx.budget_used, 0);
+
+        ctx.xref.enc_key.clear();
+        assert!(defer_image_stream(&mut rcx, &mut ctx, &mut sd, false).unwrap());
+        assert_eq!(rcx.budget_used, 10);
+        assert!(sd.raw.is_none());
+
+        // Not an image.
+        let mut sd = StreamDict::new(Dict::default(), 0, Some(10), None, Vec::new());
+        assert!(!defer_image_stream(&mut rcx, &mut ctx, &mut sd, false).unwrap());
     }
 }

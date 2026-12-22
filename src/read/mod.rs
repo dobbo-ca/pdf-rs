@@ -15,6 +15,11 @@
 //! `newPositionedReader` (a `bufio.Reader` after a `Seek`); the byte counts Go sees from its
 //! readers are the same here, because a read of `n` bytes returns `min(n, what is left)`.
 //!
+//! A lazy read ([`read_lazy`], Go's `WithLazyImageStreams`) takes the input as a shared
+//! `Arc<Vec<u8>>`, which the table keeps (`lazy_src`): image streams keep only their offset and
+//! length (`stream::defer_image_stream`), and their bytes are copied out on demand
+//! (`stream::load_deferred_raw`).
+//!
 //! Go's `context.Context` is a [`ReadCx`]: the cancel flag, the shared object read budget
 //! (`objectReadBudgetKey`) and the set of objects being parsed (`objectParseKey`). Go's
 //! validation mode is always relaxed here (docs/design.md section 6), so the strict branches
@@ -39,11 +44,13 @@ use crate::config::{Config, DEFAULT_MAX_OBJECT_BYTES, Limits};
 use crate::crypto::decrypt_object_strings;
 use crate::error::{Error, Sentinel};
 use crate::ledger::{Held, Mem};
+use crate::model::xref::LazySource;
 use crate::model::{Context, EntryObject, ReadInfo};
 use crate::object::{Dict, Object, StreamDict};
 use crate::parse::scan::{Scanner, lines_single_eol};
 use crate::parse::{ParseCtx, detect_keywords, parse_object_attributes, parse_object_with_policy};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `defaultBufSize`: the first growth of an object buffer.
@@ -476,6 +483,39 @@ pub fn read_with_mem(
     mem: &Mem,
     cancel: &AtomicBool,
 ) -> Result<Context, Error> {
+    read_impl(data, conf, mem, None, cancel)
+}
+
+/// As [`read`] on a shared input, with the encoded bytes of image streams left unloaded
+/// (`WithLazyImageStreams`, pdf-go 9a5424da): see [`crate::api::read_lazy`].
+///
+/// # Errors
+/// As [`read`].
+pub fn read_lazy(data: Arc<Vec<u8>>, conf: &Config, cancel: &AtomicBool) -> Result<Context, Error> {
+    read_lazy_with_mem(data, conf, &Mem::new(&conf.limits), cancel)
+}
+
+/// As [`read_lazy`], charging the caller's ledger `mem` like [`read_with_mem`].
+///
+/// # Errors
+/// As [`read_with_mem`].
+pub fn read_lazy_with_mem(
+    data: Arc<Vec<u8>>,
+    conf: &Config,
+    mem: &Mem,
+    cancel: &AtomicBool,
+) -> Result<Context, Error> {
+    let src = Some(LazySource(Arc::clone(&data)));
+    read_impl(&data, conf, mem, src, cancel)
+}
+
+fn read_impl(
+    data: &[u8],
+    conf: &Config,
+    mem: &Mem,
+    lazy: Option<LazySource>,
+    cancel: &AtomicBool,
+) -> Result<Context, Error> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
@@ -484,6 +524,7 @@ pub fn read_with_mem(
     if ctx.read_file_size() == 0 {
         return Err(err_empty_input());
     }
+    ctx.xref.lazy_src = lazy;
     // Share one parsing budget across xref construction and object loading.
     let budget = object_read_budget_limit(&ctx.xref.conf.limits, data.len());
     let mut rcx = ReadCx::new(data, cancel, budget);

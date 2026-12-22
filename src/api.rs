@@ -9,6 +9,7 @@ use crate::ledger::Mem;
 use crate::model::Context;
 use crate::write::WriteContext;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use crate::doc::create::{
@@ -47,6 +48,53 @@ pub fn read_with_mem(
 ) -> Result<Context, Error> {
     // `pdfcpu.Read` checks the cancel flag before it does anything else.
     crate::read::read_with_mem(data, cfg, mem, cancel)
+}
+
+/// `WithLazyImageStreams` (pdf-go lazyimage.go) and `api.ReadContext`: as [`read`], but the
+/// encoded bytes of image XObject streams (`/Subtype /Image`, unencrypted, with a positive known
+/// `Length`) are left unloaded (`raw` is `None`), so a read-only caller holds one page's images
+/// at a time instead of the whole file's. The context keeps `data` (it is shared, not copied) and
+/// loads a stream's bytes on demand: [`load_stream_raw`], or any image decode such as
+/// [`extract_image`]. The read charges the declared length of each deferred stream to the object
+/// read budget and `max_stream_total_bytes`; a load charges the ledger and checks
+/// `max_stream_bytes`.
+///
+/// A lazy document cannot be written (the unloaded streams fail the write) or optimized.
+///
+/// # Errors
+/// As [`read`].
+pub fn read_lazy(data: Arc<Vec<u8>>, cfg: &Config, cancel: &AtomicBool) -> Result<Context, Error> {
+    crate::read::read_lazy(data, cfg, cancel)
+}
+
+/// As [`read_lazy`], charging the caller's ledger `mem` like [`read_with_mem`].
+///
+/// # Errors
+/// As [`read_with_mem`].
+pub fn read_lazy_with_mem(
+    data: Arc<Vec<u8>>,
+    cfg: &Config,
+    mem: &Mem,
+    cancel: &AtomicBool,
+) -> Result<Context, Error> {
+    crate::read::read_lazy_with_mem(data, cfg, mem, cancel)
+}
+
+/// `LoadStreamRaw` (lazyimage.go:21): loads `sd.raw` of a stream that [`read_lazy`] left
+/// unloaded; nothing happens if it is loaded. `sd` is normally the clone that
+/// [`crate::model::XRefTable::dereference_stream_dict`] returns: the bytes, and their ledger
+/// charge, live as long as `sd`.
+///
+/// # Errors
+/// [`Error::Corrupt`] if `ctx` was not read by [`read_lazy`] or `sd` has no positive length,
+/// [`Error::Cancelled`], a length over `max_stream_bytes`, a stream that ends before its length
+/// without `endstream`, [`Error::Alloc`].
+pub fn load_stream_raw(
+    ctx: &Context,
+    sd: &mut crate::object::StreamDict,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    ctx.xref.load_lazy_raw(sd, cancel)
 }
 
 /// `readAndValidate` (api.go:236): reads and validates, with the read and validation errors

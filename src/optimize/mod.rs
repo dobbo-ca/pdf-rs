@@ -411,6 +411,11 @@ pub fn optimize_xref_table(ctx: &mut Context, cancel: &AtomicBool) -> Result<(),
     if ctx.xref.page_count == 0 {
         return Ok(());
     }
+    // Go hashes the unloaded bytes as empty and can merge distinct images (optimize.go:497).
+    if ctx.xref.lazy_deferred {
+        let msg = "optimize: lazily read image streams are not loaded";
+        return Err(Error::UnsupportedResource.context(msg));
+    }
     let mut o = OptimizationContext::from_redundant(ctx.optimize.take().unwrap_or_default());
     // The working-copy reserve of the pass (docs/limits.md).
     let result = ctx.xref.start_reserve().and_then(|reserve| {
