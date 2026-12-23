@@ -440,7 +440,7 @@ order-dependent. So:
 
 ## 11. Cross-repository prerequisites
 
-Owner rule: another -rs repo gets at most a small PR, and only when pdf-rs needs it. So:
+Rule: another -rs repo gets at most a small PR, and only when pdf-rs needs it. So:
 
 - **X1 (encoder) moves into pdf-rs.** `src/filter/goflate/` ports Go 1.27 `compress/flate`
   (deflate.go default-level path, level6.go, huffman_bit_writer.go, huffman_code.go, token.go)
