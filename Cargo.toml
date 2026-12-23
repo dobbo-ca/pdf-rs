@@ -7,7 +7,7 @@ license = "Apache-2.0 AND LicenseRef-Adobe-Core14-AFM"
 description = "PDF reader, validator, optimizer and writer with strict resource limits. Rust port of the part of dobbo-ca/pdf-go (a pdfcpu fork) that byblos uses."
 publish = false
 
-# The owner's ports, pinned by git rev (not on crates.io). See docs/design.md section 2.
+# The dobbo-ca ports, pinned by git rev (not on crates.io). See docs/design.md section 2.
 [dependencies]
 deflate = { git = "https://github.com/dobbo-ca/deflate-rs", rev = "211232f521f4378efd74f224df2fc05213cec94a" }
 jpeg = { git = "https://github.com/dobbo-ca/jpeg-rs", rev = "cf437ee624d3d06edc31d43733e0bde0f3685e96" }
