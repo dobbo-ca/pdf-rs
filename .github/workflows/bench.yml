@@ -1,5 +1,10 @@
 name: bench
-on: { workflow_dispatch: {}, push: { branches: [main] } }
+# No bench for a push that touches only docs or other workflows.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '.github/workflows/ci.yml', '.github/workflows/fuzz.yml', '.github/workflows/semgrep.yml']
 permissions:
   contents: read
 # A new run waits for the one before it; it does not cancel it.

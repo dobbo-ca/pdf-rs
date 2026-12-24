@@ -38,7 +38,7 @@ RUN --mount=type=cache,id=pdf-target,target=/src/target \
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
     find src examples tests -name "*.rs" -exec touch {} + && cargo test --locked
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
-    find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --release --target aarch64-unknown-linux-gnu
+    find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --target aarch64-unknown-linux-gnu
 
 # aarch64 tests, native on ubuntu-24.04-arm. The crate has no SIMD of its own; what is
 # aarch64-specific is the NEON code of deflate-rs (adler32) and jpeg-rs, reached through the
@@ -63,37 +63,40 @@ WORKDIR /src
 COPY tests/parity/go tests/parity/go
 RUN --mount=type=cache,id=pdf-go-build,target=/root/.cache/go-build sh tests/parity/go/build.sh /out/oracle
 
-FROM go-oracle AS go-run
+FROM go-oracle AS go-gen
 ENV GOMEMLIMIT=3GiB
 COPY tests/data tests/data
-COPY tests/parity/diff.sh tests/parity/diff.sh
 RUN /out/oracle -gen tests/data /inputs && ls /inputs | wc -l && du -sh /inputs
-# One file per (input, config), so the tree is about inputs x configs files.
-RUN /out/oracle /inputs /go-out && du -sh /go-out && ls /go-out | wc -l
+
+# Stage parity only. One file per (input, config), so the tree is about inputs x configs files.
 # The run-twice check (docs/design.md section 10): Go seeds every map's iteration order per
 # process, so a second run walks the maps in other orders. Any difference is a map loop that the
-# determinism patch misses.
-RUN /out/oracle /inputs /go-out-2 && sh tests/parity/diff.sh /go-out /go-out-2 && rm -rf /go-out-2
-# The subset the aarch64 oracle runs (stage parity-arm64): every 16th input and its `.limits`
+# determinism patch misses. The two runs are two processes side by side.
+FROM go-gen AS go-run
+RUN { /out/oracle /inputs /go-out & a=$!; /out/oracle /inputs /go-out-2 & b=$!; wait $a && wait $b; } \
+    && diff -rq /go-out /go-out-2 && rm -rf /go-out-2 && du -sh /go-out && ls /go-out | wc -l
+
+# Stage parity-arm64 only. The subset the aarch64 oracle runs: every 16th input and its `.limits`
 # and `.fill` sidecars. Go runs it again, so the two trees have the same names.
+FROM go-gen AS go-sub
 RUN mkdir /sub && ls /inputs | grep -Ev '\.(limits|fill)$' | awk 'NR % 16 == 0' | while IFS= read -r f; do cp "/inputs/$f" /sub/; for s in limits fill; do if [ -f "/inputs/$f.$s" ]; then cp "/inputs/$f.$s" /sub/; fi; done; done \
     && /out/oracle /sub /go-sub && ls /sub | wc -l && ls /go-sub | wc -l
 
-# The Go trees are bind mounts from go-run, not COPY, so a commit does not copy them again after
-# `COPY . .`. The Rust oracle runs twice, with `-threads 1` and with the default max_threads, and
-# both outputs must equal the Go tree. Each Rust output is deleted after its diff, pass or fail
-# (the diff status is kept, then rm, then exit), so the layer and the cache export stay small.
+# The Go trees are bind mounts from go-gen, go-run and go-sub, not COPY, so a commit does not copy
+# them again after `COPY . .`. The Rust oracle is built once and runs twice side by side, with
+# `-threads 1` and with the default max_threads, and both outputs must equal the Go tree. Both Rust
+# outputs are deleted after the diffs, pass or fail (each diff status is kept, then rm, then exit),
+# so the layer and the cache export stay small.
 # One file per (input, config): at least 3 configs per input, so the floor is 2 x inputs.
 FROM src AS parity
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
-    --mount=type=bind,from=go-run,source=/inputs,target=/inputs,rw \
+    --mount=type=bind,from=go-gen,source=/inputs,target=/inputs,rw \
     --mount=type=bind,from=go-run,source=/go-out,target=/go-out,rw \
     echo "$(ls /inputs | wc -l) inputs, $(ls /go-out | wc -l) outputs" \
     && [ "$(ls /go-out | wc -l)" -ge "$(( $(ls /inputs | wc -l) * 2 ))" ] \
-    && find src examples tests -name "*.rs" -exec touch {} + && cargo run --locked --release --example oracle -- -threads 1 /inputs /rust-out-1 \
-    && { sh tests/parity/diff.sh /go-out /rust-out-1; s=$?; rm -rf /rust-out-1; [ $s -eq 0 ] || exit $s; } \
-    && find src examples tests -name "*.rs" -exec touch {} + && cargo run --locked --release --example oracle -- /inputs /rust-out \
-    && { sh tests/parity/diff.sh /go-out /rust-out; s=$?; rm -rf /rust-out; exit $s; }
+    && find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --release --example oracle \
+    && { O=target/release/examples/oracle; $O -threads 1 /inputs /rust-out-1 & a=$!; $O /inputs /rust-out & b=$!; wait $a && wait $b; } \
+    && { sh tests/parity/diff.sh /go-out /rust-out-1; s=$?; sh tests/parity/diff.sh /go-out /rust-out; t=$?; rm -rf /rust-out-1 /rust-out; [ $s -eq 0 ] && [ $t -eq 0 ]; }
 
 # aarch64 against Go, native on ubuntu-24.04-arm: the oracle example on the subset, once per tier
 # of the crates (the NEON code of deflate-rs and jpeg-rs, then DEFLATE_SIMD=scalar
@@ -101,30 +104,25 @@ RUN --mount=type=cache,id=pdf-target,target=/src/target \
 # Go's. Settles the amd64/arm64 shift mask question of docs/design.md.
 FROM src AS parity-arm64
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
-    --mount=type=bind,from=go-run,source=/sub,target=/sub,rw \
-    --mount=type=bind,from=go-run,source=/go-sub,target=/go-sub,rw \
+    --mount=type=bind,from=go-sub,source=/sub,target=/sub,rw \
+    --mount=type=bind,from=go-sub,source=/go-sub,target=/go-sub,rw \
     echo "$(ls /sub | wc -l) inputs, $(ls /go-sub | wc -l) outputs" \
     && [ "$(ls /go-sub | wc -l)" -ge "$(( $(ls /sub | wc -l) * 2 ))" ] \
     && find src examples tests -name "*.rs" -exec touch {} + && cargo run --locked --release --example oracle -- -threads 1 /sub /arm-out \
     && { sh tests/parity/diff.sh /go-sub /arm-out; s=$?; rm -rf /arm-out; [ $s -eq 0 ] || exit $s; } \
-    && find src examples tests -name "*.rs" -exec touch {} + && DEFLATE_SIMD=scalar JPEG_SIMD=scalar cargo run --locked --release --example oracle -- /sub /arm-out-scalar \
+    && DEFLATE_SIMD=scalar JPEG_SIMD=scalar target/release/examples/oracle /sub /arm-out-scalar \
     && { sh tests/parity/diff.sh /go-sub /arm-out-scalar; s=$?; rm -rf /arm-out-scalar; exit $s; }
 
 
 # The seeds of the document targets: the small test PDFs (under 300 KB) and a sample of the
 # oracle's `-gen` outputs (the mutations and the synthesized inputs), flat in /seeds/pdf. The
-# `-gen` run is the same as go-run's, so the inputs are the same files.
-FROM go-oracle AS go-gen
-ENV GOMEMLIMIT=3GiB
-COPY tests/data tests/data
-RUN /out/oracle -gen tests/data /gen-in
-
+# inputs are stage go-gen, the one the parity stages use, so the inputs are the same files.
 FROM toolchain AS fuzz-seeds
 COPY tests/data tests/data
 RUN mkdir -p /seeds/pdf \
     && find tests/data -name '*.pdf' -size -300k | sort | while IFS= read -r f; do cp "$f" "/seeds/pdf/$(echo "$f" | tr '/ ' '__')"; done
-RUN --mount=type=bind,from=go-gen,source=/gen-in,target=/gen-in,rw \
-    find /gen-in -name '*.pdf' -size -64k | sort | awk 'NR % 25 == 0' | head -400 | while IFS= read -r f; do cp "$f" "/seeds/pdf/gen_$(basename "$f")"; done \
+RUN --mount=type=bind,from=go-gen,source=/inputs,target=/inputs,rw \
+    find /inputs -name '*.pdf' -size -64k | sort | awk 'NR % 25 == 0' | head -400 | while IFS= read -r f; do cp "$f" "/seeds/pdf/gen_$(basename "$f")"; done \
     && ls /seeds/pdf | wc -l && du -sh /seeds/pdf
 
 # Fuzzing (fuzz.yml): nightly and cargo-fuzz, with the targets built into the image. The

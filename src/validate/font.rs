@@ -3,8 +3,8 @@
 //! Relaxed validation only. The entry validators of [`super::object`] return owned copies, so a
 //! repair that Go makes through the map it was given is written back here: a font dictionary that
 //! is a reference is stored back into the table after its repairs, a direct font dictionary is
-//! changed in the copy of the font resource dictionary, which [`validate_font_resource_dict`]
-//! stores back if it is a reference and [`validate_font_resource_dict_repaired`] returns if it is
+//! changed in the copy of the font resource dictionary, which
+//! [`validate_font_resource_dict_repaired`] stores back if it is a reference and returns if it is
 //! direct.
 //!
 //! Differences from Go:
@@ -1293,21 +1293,9 @@ fn validate_font_resources(v: &mut Validator<'_>, d: &mut Dict) -> Result<(), Er
 }
 
 /// `validateFontResourceDict`: the `Font` entry `o` of a resource dictionary. A font resource
-/// dictionary that is a reference is stored back, and the other changes of a direct one are lost:
-/// see [`validate_font_resource_dict_repaired`].
-///
-/// # Errors
-/// As [`validate_font_resource_dict_repaired`].
-pub fn validate_font_resource_dict(
-    v: &mut Validator<'_>,
-    o: &Object,
-    since: Version,
-) -> Result<(), Error> {
-    validate_font_resource_dict_repaired(v, o, since).map(|_| ())
-}
-
-/// [`validate_font_resource_dict`], and the repaired copy of the dictionary if `o` is a direct
-/// dictionary (Go changes it in place): a font that is skipped is removed from it or replaced.
+/// dictionary that is a reference is stored back. Returns the repaired copy of the dictionary if
+/// `o` is a direct dictionary (Go changes it in place): a font that is skipped is removed from it or
+/// replaced.
 ///
 /// # Errors
 /// [`Error::Validation`] for a missing dictionary, a version that is too low or an invalid font,

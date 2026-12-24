@@ -28,8 +28,9 @@ mod validate;
 
 /// `md5.Sum`, public for callers that build a document `/ID` the way Go does.
 pub use md5::md5;
-/// `sha256.Sum256`, for the optimizer's hash of image streams.
-pub(crate) use sha2::sha256;
+/// `sha256.Sum256`, for the optimizer's hash of image streams; public for the parity oracle.
+#[doc(hidden)]
+pub use sha2::sha256;
 
 pub use auth::{
     authenticate, normalize_permission, permission_bytes, prepare_password,

@@ -52,7 +52,6 @@ version = "0.1.0"
 dependencies = [
  "deflate",
  "jpeg",
- "rayon",
 ]
 
 [[package]]

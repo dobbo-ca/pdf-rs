@@ -22,7 +22,6 @@ Ported files (each work package adds its files here; the Go paths are relative t
     src/config.rs     pkg/pdfcpu/model/configuration.go:493-596, internal/streamlimit/streamlimit.go
     src/ledger.rs     (new code; memory accounting for the Go allocation behaviour below)
     src/gocap.rs      (see the Go licence block below)
-    src/par.rs        (new code)
     src/env.rs        pkg/pdfcpu/types/date.go:27 (time formatting), pkg/pdfcpu/info.go:124
     src/object/mod.rs, array.rs   pkg/pdfcpu/types/types.go, array.go
     src/object/dict.rs            pkg/pdfcpu/types/dict.go

@@ -25,6 +25,7 @@
 mod signed;
 
 use pdf::config::{Cmd, Config, Limits};
+use pdf::crypto::sha256;
 use pdf::error::Error;
 use pdf::filter::goflate::ZlibWriter;
 use pdf::image::{color_space_components, extract_image};
@@ -92,10 +93,10 @@ fn run() -> Result<(), String> {
                 cmd: Cmd::Validate,
             });
             let r = encode_buf(&x, &mem, &data, &AtomicBool::new(false));
-            put(out, name, "g", "e0", "out", &r)?;
+            put("e0", "out", &r)?;
             for level in [1, 9] {
                 let r = zlib_level(&mem, &data, level);
-                put(out, name, "g", "zlevel", &level.to_string(), &r)?;
+                put("zlevel", &level.to_string(), &r)?;
             }
             flush(out, name, "g")?;
             continue;
@@ -106,7 +107,7 @@ fn run() -> Result<(), String> {
             if let Some(t) = threads {
                 limits.max_threads = t;
             }
-            doc(out, name, &data, cn, limits, fill.as_deref())?;
+            doc(&data, limits, fill.as_deref())?;
             flush(out, name, cn)?;
         }
     }
@@ -192,14 +193,7 @@ thread_local! {
 }
 
 /// Adds the section `op` / `kind` to the file of the current (input, configuration).
-fn put(
-    _out: &Path,
-    _name: &str,
-    _cn: &str,
-    op: &str,
-    kind: &str,
-    data: &[u8],
-) -> Result<(), String> {
+fn put(op: &str, kind: &str, data: &[u8]) -> Result<(), String> {
     PENDING.with(|p| {
         p.borrow_mut()
             .push((op.to_string(), kind.to_string(), data.to_vec()));
@@ -221,28 +215,14 @@ fn flush(out: &Path, name: &str, cn: &str) -> Result<(), String> {
     std::fs::write(out.join(format!("{name}.{cn}.txt")), buf).map_err(|e| e.to_string())
 }
 
-fn put_err(out: &Path, name: &str, cn: &str, op: &str, e: &Error) -> Result<(), String> {
-    put(
-        out,
-        name,
-        cn,
-        op,
-        "err",
-        format!("{}\n", e.class()).as_bytes(),
-    )
+fn put_err(op: &str, e: &Error) -> Result<(), String> {
+    put(op, "err", format!("{}\n", e.class()).as_bytes())
 }
 
 /// The operations of one input under one configuration. The document is read twice: once for
 /// read, pages, streams and encode, and once, untouched, for budget, whose result depends on the
 /// budget state a read leaves.
-fn doc(
-    out: &Path,
-    name: &str,
-    data: &[u8],
-    cn: &str,
-    limits: Limits,
-    fill: Option<&str>,
-) -> Result<(), String> {
+fn doc(data: &[u8], limits: Limits, fill: Option<&str>) -> Result<(), String> {
     let cfg = Config {
         limits,
         cmd: Cmd::Validate,
@@ -250,91 +230,26 @@ fn doc(
     let cancel = AtomicBool::new(false);
     let mut ctx = match pdf::api::read(data, &cfg, &cancel) {
         Ok(c) => c,
-        Err(e) => return put_err(out, name, cn, "read", &e),
+        Err(e) => return put_err("read", &e),
     };
     let dump = dump_read(&mut ctx, &cancel);
-    put(out, name, cn, "read", "dump", &dump)?;
+    put("read", "dump", &dump)?;
     let pages = op_pages(&mut ctx.xref, &cancel);
-    put(out, name, cn, "pages", "out", &pages)?;
-    streams(out, name, cn, &limits, &ctx.xref, &cancel)?;
+    put("pages", "out", &pages)?;
+    streams(&limits, &ctx.xref, &cancel)?;
 
     match pdf::api::read(data, &cfg, &cancel) {
         Ok(mut ctx2) => {
             let b = op_budget(&mut ctx2.xref, &cancel);
-            put(out, name, cn, "budget", "out", &b)?;
+            put("budget", "out", &b)?;
         }
-        Err(e) => put_err(out, name, cn, "budget", &e)?,
+        Err(e) => put_err("budget", &e)?,
     }
-    more_ops(out, name, data, cn, &cfg, fill)
+    more_ops(data, &cfg, fill)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Formats
-
-fn sha256(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let mut p = data.to_vec();
-    p.push(0x80);
-    while p.len() % 64 != 56 {
-        p.push(0);
-    }
-    p.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
-    for chunk in p.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for (wi, c) in w.iter_mut().zip(chunk.chunks_exact(4)) {
-            *wi = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let t1 = hh
-                .wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25))
-                .wrapping_add((e & f) ^ (!e & g))
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let t2 = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22))
-                .wrapping_add((a & b) ^ (a & c) ^ (b & c));
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (s, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *s = s.wrapping_add(v);
-        }
-    }
-    let mut out = [0u8; 32];
-    for (o, v) in out.chunks_exact_mut(4).zip(h) {
-        o.copy_from_slice(&v.to_be_bytes());
-    }
-    out
-}
 
 /// `<len>:<sha256 hex>`.
 fn hs(b: &[u8]) -> String {
@@ -564,14 +479,7 @@ fn fresh(x: &XRefTable, n: i64) -> Option<StreamDict> {
 
 /// `DecodeWithLimit` on a fresh copy of each stream, then `NewStreamDictForBuf` and `Encode` on
 /// each decoded content.
-fn streams(
-    out: &Path,
-    name: &str,
-    cn: &str,
-    limits: &Limits,
-    x: &XRefTable,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
+fn streams(limits: &Limits, x: &XRefTable, cancel: &AtomicBool) -> Result<(), String> {
     let mem = x.mem().clone();
     let lim = i64::try_from(limits.decode_limit()).unwrap_or(i64::MAX);
     for n in stream_numbers(x, MAX_STREAMS) {
@@ -580,30 +488,16 @@ fn streams(
         };
         let op = format!("s{n}");
         if let Err(e) = sd.decode_with_limit(lim, &mem, cancel) {
-            put(
-                out,
-                name,
-                cn,
-                &op,
-                "out",
-                format!("err {}\n", e.class()).as_bytes(),
-            )?;
+            put(&op, "out", format!("err {}\n", e.class()).as_bytes())?;
             continue;
         }
         let content: &[u8] = sd.content.as_deref().unwrap_or(&[]);
-        put(
-            out,
-            name,
-            cn,
-            &op,
-            "out",
-            format!("ok {}\n", hs(content)).as_bytes(),
-        )?;
+        put(&op, "out", format!("ok {}\n", hs(content)).as_bytes())?;
         let cap = sd.content.as_ref().map_or(0, Bytes::go_cap);
-        put(out, name, cn, &op, "cap", format!("{cap}\n").as_bytes())?;
+        put(&op, "cap", format!("{cap}\n").as_bytes())?;
         if content.len() <= MAX_ENCODE_IN {
             let r = encode_buf(x, &mem, content, cancel);
-            put(out, name, cn, &format!("e{n}"), "out", &r)?;
+            put(&format!("e{n}"), "out", &r)?;
         }
     }
     Ok(())
@@ -670,35 +564,21 @@ fn op_budget(x: &mut XRefTable, cancel: &AtomicBool) -> Vec<u8> {
 // validate, rvo, propsadd, props, write, writeopt, images
 
 /// `put` of the result of an operation, or its error class.
-fn put_result(
-    out: &Path,
-    name: &str,
-    cn: &str,
-    op: &str,
-    ext: &str,
-    r: Result<Vec<u8>, Error>,
-) -> Result<(), String> {
+fn put_result(op: &str, ext: &str, r: Result<Vec<u8>, Error>) -> Result<(), String> {
     match r {
-        Ok(b) => put(out, name, cn, op, ext, &b),
-        Err(e) => put_err(out, name, cn, op, &e),
+        Ok(b) => put(op, ext, &b),
+        Err(e) => put_err(op, &e),
     }
 }
 
 /// The operations that start from the bytes of the input. Each starts its own read, so none sees
 /// the state another left behind (main.go's `moreOps`).
-fn more_ops(
-    out: &Path,
-    name: &str,
-    data: &[u8],
-    cn: &str,
-    cfg: &Config,
-    fill: Option<&str>,
-) -> Result<(), String> {
+fn more_ops(data: &[u8], cfg: &Config, fill: Option<&str>) -> Result<(), String> {
     let cancel = AtomicBool::new(false);
     let env = WriteEnv::parity();
 
     let r = pdf::api::validate(data, cfg, &cancel).map(|()| b"ok\n".to_vec());
-    put_result(out, name, cn, "validate", "ok", r)?;
+    put_result("validate", "ok", r)?;
 
     let r = pdf::api::read_validate_and_optimize(data, cfg, &cancel).map(|mut ctx| {
         let mut b = dump_read(&mut ctx, &cancel);
@@ -713,11 +593,11 @@ fn more_ops(
         );
         b
     });
-    put_result(out, name, cn, "rvo", "dump", r)?;
+    put_result("rvo", "dump", r)?;
 
     let r =
         pdf::api::read_and_validate(data, cfg, &cancel).map(|mut ctx| dump_read(&mut ctx, &cancel));
-    put_result(out, name, cn, "rav", "dump", r)?;
+    put_result("rav", "dump", r)?;
 
     let fe_cfg = Config {
         cmd: Cmd::FillFormFields,
@@ -725,11 +605,11 @@ fn more_ops(
     };
     let r = pdf::api::read_validate_and_optimize(data, &fe_cfg, &cancel)
         .and_then(|mut ctx| dump_form_export(&mut ctx, &env, &cancel));
-    put_result(out, name, cn, "formexport", "dump", r)?;
+    put_result("formexport", "dump", r)?;
 
     if let Some(side) = fill {
         let r = op_form_fill(data, cfg, side, &env, &cancel);
-        put_result(out, name, cn, "formfill", "dump", r)?;
+        put_result("formfill", "dump", r)?;
     }
 
     let add_cfg = Config {
@@ -746,15 +626,15 @@ fn more_ops(
             Ok(dump_read(&mut ctx, &cancel))
         },
     );
-    put_result(out, name, cn, "propsadd", "dump", r)?;
+    put_result("propsadd", "dump", r)?;
 
     let r = pdf::api::properties(data, cfg, &cancel).map(|m| props_text(&m));
-    put_result(out, name, cn, "props", "out", r)?;
+    put_result("props", "out", r)?;
 
-    op_write(out, name, data, cn, cfg, "write")?;
-    op_write(out, name, data, cn, cfg, "writeopt")?;
+    op_write(data, cfg, "write")?;
+    op_write(data, cfg, "writeopt")?;
 
-    op_images(out, name, data, cn, cfg)
+    op_images(data, cfg)
 }
 
 /// `ok <bool>` and one line per exported field of the first form, in the order of the Go structs:
@@ -1219,14 +1099,7 @@ fn props_text(m: &BTreeMap<String, String>) -> Vec<u8> {
 /// `ReadContext` (`write`) or `ReadValidateAndOptimize` (`writeopt`) then `WriteContext`: the exact
 /// bytes (`<op>.out`) and the dump of a read of the output (`<op>.redump`, `err <class>` if that
 /// read fails).
-fn op_write(
-    out: &Path,
-    name: &str,
-    data: &[u8],
-    cn: &str,
-    cfg: &Config,
-    op: &str,
-) -> Result<(), String> {
+fn op_write(data: &[u8], cfg: &Config, op: &str) -> Result<(), String> {
     let cancel = AtomicBool::new(false);
     let read = if op == "writeopt" {
         pdf::api::read_validate_and_optimize(data, cfg, &cancel)
@@ -1237,21 +1110,14 @@ fn op_write(
         read.and_then(|mut ctx| pdf::api::write_context(&mut ctx, &WriteEnv::parity(), &cancel));
     let bytes = match r {
         Ok(b) => b,
-        Err(e) => return put_err(out, name, cn, op, &e),
+        Err(e) => return put_err(op, &e),
     };
-    put(
-        out,
-        name,
-        cn,
-        op,
-        "out",
-        format!("{}\n", hs(&bytes)).as_bytes(),
-    )?;
+    put(op, "out", format!("{}\n", hs(&bytes)).as_bytes())?;
     let redump = match pdf::api::read(&bytes, cfg, &cancel) {
         Ok(mut ctx) => dump_read(&mut ctx, &cancel),
         Err(e) => format!("err {}\n", e.class()).into_bytes(),
     };
-    put(out, name, cn, op, "redump", &redump)
+    put(op, "redump", &redump)
 }
 
 /// The object numbers of the plain image streams, ascending.
@@ -1269,11 +1135,11 @@ fn image_numbers(x: &XRefTable) -> Vec<i64> {
 /// `ColorSpaceComponents` and `ExtractImage` on a copy of each image stream (up to `MAX_IMAGES`,
 /// ascending), after a read of its own. `images.out` has a line per image and
 /// `i<obj>.<type>.out` the length and hash of each rendered file.
-fn op_images(out: &Path, name: &str, data: &[u8], cn: &str, cfg: &Config) -> Result<(), String> {
+fn op_images(data: &[u8], cfg: &Config) -> Result<(), String> {
     let cancel = AtomicBool::new(false);
     let mut ctx = match pdf::api::read(data, cfg, &cancel) {
         Ok(c) => c,
-        Err(e) => return put_err(out, name, cn, "images", &e),
+        Err(e) => return put_err("images", &e),
     };
     let mut b = Vec::new();
     for n in image_numbers(&ctx.xref).into_iter().take(MAX_IMAGES) {
@@ -1298,20 +1164,13 @@ fn op_images(out: &Path, name: &str, data: &[u8], cn: &str, cfg: &Config) -> Res
                 let h = hs(&im.data);
                 let _ = write!(b, " extract {} {h}", im.file_type);
                 let ext = format!("{}.out", im.file_type);
-                put(
-                    out,
-                    name,
-                    cn,
-                    &format!("i{n}"),
-                    &ext,
-                    format!("{h}\n").as_bytes(),
-                )?;
+                put(&format!("i{n}"), &ext, format!("{h}\n").as_bytes())?;
             }
         }
         let cap = sd.content.as_ref().map_or(0, Bytes::go_cap);
         let _ = writeln!(b, " cap {cap}");
     }
-    put(out, name, cn, "images", "out", &b)
+    put("images", "out", &b)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1363,19 +1222,12 @@ fn build(out: &Path, threads: Option<usize>) -> Result<(), String> {
     const NAME: &str = "_build";
     match build_doc(threads) {
         Ok((lines, pdf)) => {
-            put(
-                out,
-                NAME,
-                "g",
-                "write",
-                "out",
-                format!("{}\n", hs(&pdf)).as_bytes(),
-            )?;
-            put(out, NAME, "g", "build", "out", &lines)?;
+            put("write", "out", format!("{}\n", hs(&pdf)).as_bytes())?;
+            put("build", "out", &lines)?;
         }
-        Err(e) => put_err(out, NAME, "g", "build", &e)?,
+        Err(e) => put_err("build", &e)?,
     }
-    put(out, NAME, "g", "text", "out", &build_text())?;
+    put("text", "out", &build_text())?;
     flush(out, NAME, "g")
 }
 
@@ -1544,24 +1396,24 @@ fn font_install(out: &Path) -> Result<(), String> {
     match pdf::font::roboto() {
         Some((fd, file)) => {
             let dump = font_dump(fd, file);
-            put(out, NAME, "g", "fontinstall", "out", &dump)?;
+            put("fontinstall", "out", &dump)?;
             match font_subsets(fd, file) {
-                Ok(dump) => put(out, NAME, "g", "fontsubset", "out", &dump)?,
-                Err(e) => put_err(out, NAME, "g", "fontsubset", &e)?,
+                Ok(dump) => put("fontsubset", "out", &dump)?,
+                Err(e) => put_err("fontsubset", &e)?,
             }
         }
         None => {
             let e = Error::Corrupt("fontinstall: Roboto did not install".into());
-            put_err(out, NAME, "g", "fontinstall", &e)?;
+            put_err("fontinstall", &e)?;
         }
     }
     match font_metrics() {
-        Ok(dump) => put(out, NAME, "g", "fontmetrics", "out", &dump)?,
-        Err(e) => put_err(out, NAME, "g", "fontmetrics", &e)?,
+        Ok(dump) => put("fontmetrics", "out", &dump)?,
+        Err(e) => put_err("fontmetrics", &e)?,
     }
     match font_embed() {
-        Ok(dump) => put(out, NAME, "g", "fontembed", "out", &dump)?,
-        Err(e) => put_err(out, NAME, "g", "fontembed", &e)?,
+        Ok(dump) => put("fontembed", "out", &dump)?,
+        Err(e) => put_err("fontembed", &e)?,
     }
     flush(out, NAME, "g")
 }
