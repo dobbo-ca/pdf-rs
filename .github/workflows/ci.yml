@@ -1,7 +1,6 @@
+# PR CI runs from a /ci comment (pr.yml); workflow_dispatch runs it by hand.
 name: ci
 on:
-  pull_request: {}
-  push: { branches: [main] }
   workflow_dispatch: {}
   workflow_call:
     inputs:
@@ -19,7 +18,7 @@ jobs:
   # The checks run inside .github/ci/Dockerfile under BuildKit on GitHub-hosted runners. The
   # layers are saved to the Actions cache (one scope per job), so a later run reuses them.
   # The arm64 jobs run natively on ubuntu-24.04-arm.
-  # A PR needs `test` and `licenses`; arm64, parity and parity-arm64 run on /ci, main and workflow_dispatch.
+  # Every job runs on /ci and on workflow_dispatch.
   # test (stage ci): fmt, clippy, the tests and the aarch64 cross build.
   # arm64: the tests on native aarch64.
   # parity: the Go oracle (vendored under tests/parity/go) and examples/oracle.rs run the same
@@ -34,13 +33,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"name":"test","target":"ci","runner":"ubuntu-24.04","timeout":30}]'
-          || '[{"name":"test","target":"ci","runner":"ubuntu-24.04","timeout":30},
-          {"name":"arm64","target":"arm64","runner":"ubuntu-24.04-arm","timeout":45},
-          {"name":"parity","target":"parity","runner":"ubuntu-24.04","timeout":120},
-          {"name":"parity-arm64","target":"parity-arm64","runner":"ubuntu-24.04-arm","timeout":120}]') }}
+        include:
+          - { name: test, target: ci, runner: ubuntu-24.04, timeout: 30 }
+          - { name: arm64, target: arm64, runner: ubuntu-24.04-arm, timeout: 45 }
+          - { name: parity, target: parity, runner: ubuntu-24.04, timeout: 120 }
+          - { name: parity-arm64, target: parity-arm64, runner: ubuntu-24.04-arm, timeout: 120 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { lfs: false, ref: '${{ inputs.ref }}', persist-credentials: false }
@@ -57,12 +54,15 @@ jobs:
           target: ${{ matrix.target }}
           push: false
           outputs: type=cacheonly
-          cache-from: type=gha,scope=pdf-rs-${{ matrix.name }}
-          # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
-          # could read it, and the export takes about two minutes. A /ci run only reads.
-          cache-to: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && format('type=gha,mode=max,scope=pdf-rs-{0}', matrix.name) || '' }}
+          # ci-cache.yml saves the toolchain and dependency layers in the test and arm64 scopes only.
+          cache-from: |
+            type=gha,scope=pdf-rs-${{ matrix.name }}
+            type=gha,scope=pdf-rs-${{ endsWith(matrix.name, 'arm64') && 'arm64' || 'test' }}
+          # A /ci run only reads: the default branch saves the cache (ci-cache.yml, or a
+          # workflow_dispatch run here).
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && format('type=gha,mode=max,scope=pdf-rs-{0}', matrix.name) || '' }}
 
-  # The licence of every crate in the graph (deny.toml). It needs no build, so it runs on PRs.
+  # The licence of every crate in the graph (deny.toml). It needs no build.
   licenses:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

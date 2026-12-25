@@ -33,13 +33,13 @@ sh tests/parity/diff.sh /go-out /rust-out-1; sh tests/parity/diff.sh /go-out /ru
 ```
 
 CI does the same in the `parity` Docker stage (`target: parity` of `.github/ci/Dockerfile`, on
-`main` and on `workflow_dispatch`). The Go oracle runs with `GOMEMLIMIT=3GiB`, twice (the
+`/ci` and on `workflow_dispatch`). The Go oracle runs with `GOMEMLIMIT=3GiB`, twice (the
 `go-run` stage fails if the two trees differ, see Determinism). The Rust oracle runs twice, with
 `-threads 1` and with the default `max_threads`; both outputs must equal Go's. Each Rust tree is deleted after its diff, pass or fail, and the stage checks
 that `/go-out` has at least twice as many files as `/inputs` (about inputs x configs); `go-run`
 prints `du -sh` and the file count of the Go tree.
 
-The `parity-arm64` stage (`target: parity-arm64`, scope `pdf-rs-parity-arm64`, on `main` and
+The `parity-arm64` stage (`target: parity-arm64`, scope `pdf-rs-parity-arm64`, on `/ci` and
 `workflow_dispatch`) builds the oracle example natively on `ubuntu-24.04-arm` and runs it on every
 16th input and its `.limits` sidecar (`go-run` runs Go on the same subset into `/go-sub`): once with
 `-threads 1`, once with `DEFLATE_SIMD=scalar JPEG_SIMD=scalar`; both outputs must equal Go's. The two variables are

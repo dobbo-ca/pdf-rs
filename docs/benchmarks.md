@@ -8,7 +8,7 @@ There is no benchmark framework: `examples/bench.rs` (Rust) and `oracle -bench` 
 
 ## Running
 
-`.github/workflows/bench.yml` (`workflow_dispatch` and push to `main`, not a required check) builds
+`.github/workflows/bench.yml` (`workflow_dispatch`, not a required check) builds
 the `bench` stage of `.github/ci/Dockerfile` and runs `tests/parity/bench.sh` in it with
 `docker run`, so Go and Rust run on the same machine and a BuildKit cache hit cannot skip the
 timing. The tables are in the job summary. Locally the pieces are:
