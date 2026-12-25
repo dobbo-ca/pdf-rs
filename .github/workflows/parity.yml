@@ -34,18 +34,22 @@ jobs:
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
-      # The digest of the Go image, for the cache key: a new Go release must not reuse old output.
+      # For the cache key. The digest of the Go image: a new Go release must not reuse old output.
+      # The git hashes of the sources: they cover names as well as contents (hashFiles does not, and
+      # the oracle picks and seeds its inputs by name). .dockerignore filters what the build copies.
       - id: go
         run: |
           tag=$(sed -n 's/^ARG GO_IMAGE=//p' .github/ci/Dockerfile)
           digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")
           echo "digest=$digest" >>"$GITHUB_OUTPUT"
           echo "image=$tag@$digest" >>"$GITHUB_OUTPUT"
+          trees=$(git rev-parse HEAD:tests/data HEAD:tests/parity/go HEAD:.github/ci/Dockerfile HEAD:.dockerignore)
+          echo "sources=$(echo "$trees" | sha256sum | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-cache
-          key: parity-go-${{ runner.os }}-${{ hashFiles('tests/data/**', 'tests/parity/go/**', '.github/ci/Dockerfile') }}-${{ steps.go.outputs.digest }}-${{ strategy.job-index }}of${{ strategy.job-total }}
+          key: parity-go-${{ runner.os }}-${{ steps.go.outputs.sources }}-${{ steps.go.outputs.digest }}-${{ strategy.job-index }}of${{ strategy.job-total }}
           lookup-only: ${{ inputs.save }}
       - run: mkdir -p "$RUNNER_TEMP/go-cache"
       - if: ${{ !inputs.save || steps.cache.outputs.cache-hit != 'true' }}

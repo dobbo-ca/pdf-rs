@@ -78,16 +78,17 @@ RUN /out/oracle -gen tests/data /inputs && ls /inputs | wc -l && du -sh /inputs
 # process, so a second run walks the maps in other orders. Any difference is a map loop that the
 # determinism patch misses. The two runs are two processes side by side.
 # parity.yml restores a saved /shard as the build context `go-cache`, which replaces the empty stage
-# below. The inputs are saved with the Go tree: the encrypted variants have random salts.
+# below. The inputs are saved with the Go tree: the encrypted variants have random salts. A saved
+# tree must name the same inputs as this commit's -gen, else the stage fails.
 FROM scratch AS go-cache
 
 FROM go-gen AS go-run
 ARG SHARD=0
 ARG SHARDS=1
 RUN --mount=type=bind,from=go-cache,target=/cache \
-    if [ -f /cache/all ]; then cp -r /cache /shard; else \
-      mkdir -p /shard/in \
-      && ls /inputs | grep -Ev '\.(limits|fill)$' | LC_ALL=C sort > /shard/all \
+    ls /inputs | grep -Ev '\.(limits|fill)$' | LC_ALL=C sort > /tmp/all \
+    && if [ -f /cache/all ]; then diff /tmp/all /cache/all && cp -r /cache /shard; else \
+      mkdir -p /shard/in && cp /tmp/all /shard/all \
       && awk -v n="$SHARDS" -v k="$SHARD" 'NR % n == k' /shard/all | while IFS= read -r f; do cp "/inputs/$f" /shard/in/; for s in limits fill; do if [ -f "/inputs/$f.$s" ]; then cp "/inputs/$f.$s" /shard/in/; fi; done; done \
       && { /out/oracle /shard/in /shard/out & a=$!; /out/oracle /shard/in /shard/out-2 & b=$!; wait $a && wait $b; } \
       && diff -rq /shard/out /shard/out-2 && rm -rf /shard/out-2; \
