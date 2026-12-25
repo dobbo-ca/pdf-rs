@@ -196,6 +196,19 @@ fn try_vec(b: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(v)
 }
 
+/// The position of the first `c` in `s`. The loop over a block has no exit inside, so the
+/// compiler vectorizes it.
+fn position(s: &[u8], c: u8) -> Option<usize> {
+    let (blocks, rest) = s.as_chunks::<32>();
+    for (k, b) in blocks.iter().enumerate() {
+        if b.iter().fold(false, |any, &x| any | (x == c)) {
+            return b.iter().position(|&x| x == c).map(|i| 32 * k + i);
+        }
+    }
+    let i = rest.iter().position(|&x| x == c)?;
+    Some(32 * blocks.len() + i)
+}
+
 /// `strings.Index` for a non-empty needle.
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     let first = *needle.first()?;
@@ -206,7 +219,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     let last = hay.len() - n;
     let mut i = 0;
     while i <= last {
-        let p = hay[i..=last].iter().position(|&b| b == first)?;
+        let p = position(&hay[i..=last], first)?;
         i += p;
         if &hay[i..i + n] == needle {
             return Some(i);
@@ -218,7 +231,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// `strings.IndexByte`, -1 when there is none.
 fn index_byte(s: &[u8], c: u8) -> i64 {
-    s.iter().position(|&b| b == c).map_or(-1, to_i64)
+    position(s, c).map_or(-1, to_i64)
 }
 
 // ---------------------------------------------------------------------------------------------
