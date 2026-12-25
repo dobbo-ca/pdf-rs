@@ -21,9 +21,6 @@ jobs:
   # Every job runs on /ci and on workflow_dispatch.
   # test (stage ci): fmt, clippy, the tests and the aarch64 cross build.
   # arm64: the tests on native aarch64.
-  # parity: the Go oracle (vendored under tests/parity/go) and examples/oracle.rs run the same
-  #   inputs; the two output trees must be equal (the Rust oracle runs with -threads 1 and with the
-  #   default).
   # parity-arm64: the oracle example on native aarch64, run on a subset of the parity inputs and
   #   diffed with Go.
   build:
@@ -36,7 +33,6 @@ jobs:
         include:
           - { name: test, target: ci, runner: ubuntu-24.04, timeout: 30 }
           - { name: arm64, target: arm64, runner: ubuntu-24.04-arm, timeout: 45 }
-          - { name: parity, target: parity, runner: ubuntu-24.04, timeout: 120 }
           - { name: parity-arm64, target: parity-arm64, runner: ubuntu-24.04-arm, timeout: 120 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +57,13 @@ jobs:
           # A /ci run only reads: the default branch saves the cache (ci-cache.yml, or a
           # workflow_dispatch run here).
           cache-to: ${{ github.event_name == 'workflow_dispatch' && format('type=gha,mode=max,scope=pdf-rs-{0}', matrix.name) || '' }}
+
+  # The Go oracle (vendored under tests/parity/go) and examples/oracle.rs run the same inputs; the
+  # two output trees must be equal (the Rust oracle runs with -threads 1 and with the default).
+  parity:
+    uses: ./.github/workflows/parity.yml
+    with:
+      ref: ${{ inputs.ref }}
 
   # The licence of every crate in the graph (deny.toml). It needs no build.
   licenses:

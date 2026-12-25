@@ -5,6 +5,9 @@
 # Every tool is installed in a stage before `COPY . .`, so a new commit does not install it again,
 # and the fetch runs from the manifests and lockfiles alone, so a commit that leaves them alone
 # does not fetch again.
+# parity.yml passes this tag with its digest, which is part of the key of the Go oracle cache.
+ARG GO_IMAGE=golang:1.27-bookworm
+
 FROM rust:1.99.1-bookworm AS toolchain
 RUN rustup component add rustfmt clippy && rustup target add aarch64-unknown-linux-gnu
 WORKDIR /src
@@ -57,7 +60,7 @@ RUN --mount=type=cache,id=pdf-target,target=/src/target \
 # with (deps), all through `replace` directives, so the build needs no network and no token.
 # build.sh applies tests/parity/go/patches/determinism.patch (sorted map loops, a clock hook and a
 # random hook) to a copy of upstream, which stays verbatim in the repository.
-FROM golang:1.27-bookworm AS go-oracle
+FROM ${GO_IMAGE} AS go-oracle
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=mod GOPROXY=off
 WORKDIR /src
 COPY tests/parity/go tests/parity/go
@@ -68,13 +71,32 @@ ENV GOMEMLIMIT=3GiB
 COPY tests/data tests/data
 RUN /out/oracle -gen tests/data /inputs && ls /inputs | wc -l && du -sh /inputs
 
-# Stage parity only. One file per (input, config), so the tree is about inputs x configs files.
+# Stage parity only: the Go side of shard SHARD of SHARDS. The shards are a round robin over the
+# sorted input names, and the sidecars follow their input. /shard holds `in` (this shard's inputs),
+# `out` (the Go tree) and `all` (the names of every input, for the completeness check).
 # The run-twice check (docs/design.md section 10): Go seeds every map's iteration order per
 # process, so a second run walks the maps in other orders. Any difference is a map loop that the
 # determinism patch misses. The two runs are two processes side by side.
+# parity.yml restores a saved /shard as the build context `go-cache`, which replaces the empty stage
+# below. The inputs are saved with the Go tree: the encrypted variants have random salts.
+FROM scratch AS go-cache
+
 FROM go-gen AS go-run
-RUN { /out/oracle /inputs /go-out & a=$!; /out/oracle /inputs /go-out-2 & b=$!; wait $a && wait $b; } \
-    && diff -rq /go-out /go-out-2 && rm -rf /go-out-2 && du -sh /go-out && ls /go-out | wc -l
+ARG SHARD=0
+ARG SHARDS=1
+RUN --mount=type=bind,from=go-cache,target=/cache \
+    if [ -f /cache/all ]; then cp -r /cache /shard; else \
+      mkdir -p /shard/in \
+      && ls /inputs | grep -Ev '\.(limits|fill)$' | LC_ALL=C sort > /shard/all \
+      && awk -v n="$SHARDS" -v k="$SHARD" 'NR % n == k' /shard/all | while IFS= read -r f; do cp "/inputs/$f" /shard/in/; for s in limits fill; do if [ -f "/inputs/$f.$s" ]; then cp "/inputs/$f.$s" /shard/in/; fi; done; done \
+      && { /out/oracle /shard/in /shard/out & a=$!; /out/oracle /shard/in /shard/out-2 & b=$!; wait $a && wait $b; } \
+      && diff -rq /shard/out /shard/out-2 && rm -rf /shard/out-2; \
+    fi \
+    && du -sh /shard && ls /shard/out | wc -l
+
+# What ci-cache.yml saves.
+FROM scratch AS go-export
+COPY --from=go-run /shard /
 
 # Stage parity-arm64 only. The subset the aarch64 oracle runs: every 16th input and its `.limits`
 # and `.fill` sidecars. Go runs it again, so the two trees have the same names.
@@ -82,21 +104,26 @@ FROM go-gen AS go-sub
 RUN mkdir /sub && ls /inputs | grep -Ev '\.(limits|fill)$' | awk 'NR % 16 == 0' | while IFS= read -r f; do cp "/inputs/$f" /sub/; for s in limits fill; do if [ -f "/inputs/$f.$s" ]; then cp "/inputs/$f.$s" /sub/; fi; done; done \
     && /out/oracle /sub /go-sub && ls /sub | wc -l && ls /go-sub | wc -l
 
-# The Go trees are bind mounts from go-gen, go-run and go-sub, not COPY, so a commit does not copy
+# The Go trees are bind mounts from go-run and go-sub, not COPY, so a commit does not copy
 # them again after `COPY . .`. The Rust oracle is built once and runs twice side by side, with
 # `-threads 1` and with the default max_threads, and both outputs must equal the Go tree. Both Rust
 # outputs are deleted after the diffs, pass or fail (each diff status is kept, then rm, then exit),
 # so the layer and the cache export stay small.
 # One file per (input, config): at least 3 configs per input, so the floor is 2 x inputs.
+# /report names every input, and the inputs that this shard compared (from the output file names).
 FROM src AS parity
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
-    --mount=type=bind,from=go-gen,source=/inputs,target=/inputs,rw \
-    --mount=type=bind,from=go-run,source=/go-out,target=/go-out,rw \
-    echo "$(ls /inputs | wc -l) inputs, $(ls /go-out | wc -l) outputs" \
-    && [ "$(ls /go-out | wc -l)" -ge "$(( $(ls /inputs | wc -l) * 2 ))" ] \
+    --mount=type=bind,from=go-run,source=/shard,target=/shard,rw \
+    echo "$(ls /shard/in | wc -l) inputs, $(ls /shard/out | wc -l) outputs" \
+    && [ "$(ls /shard/out | wc -l)" -ge "$(( $(ls /shard/in | wc -l) * 2 ))" ] \
     && find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --release --example oracle \
-    && { O=target/release/examples/oracle; $O -threads 1 /inputs /rust-out-1 & a=$!; $O /inputs /rust-out & b=$!; wait $a && wait $b; } \
-    && { sh tests/parity/diff.sh /go-out /rust-out-1; s=$?; sh tests/parity/diff.sh /go-out /rust-out; t=$?; rm -rf /rust-out-1 /rust-out; [ $s -eq 0 ] && [ $t -eq 0 ]; }
+    && { O=target/release/examples/oracle; $O -threads 1 /shard/in /rust-out-1 & a=$!; $O /shard/in /rust-out & b=$!; wait $a && wait $b; } \
+    && { sh tests/parity/diff.sh /shard/out /rust-out-1; s=$?; sh tests/parity/diff.sh /shard/out /rust-out; t=$?; rm -rf /rust-out-1 /rust-out; [ $s -eq 0 ] && [ $t -eq 0 ]; } \
+    && mkdir /report && cp /shard/all /report/all \
+    && ls /shard/out | sed 's/\.[a-z]\.txt$//' | grep -vxE '_build|_font' | LC_ALL=C sort -u > /report/checked
+
+FROM scratch AS parity-report
+COPY --from=parity /report /
 
 # aarch64 against Go, native on ubuntu-24.04-arm: the oracle example on the subset, once per tier
 # of the crates (the NEON code of deflate-rs and jpeg-rs, then DEFLATE_SIMD=scalar
