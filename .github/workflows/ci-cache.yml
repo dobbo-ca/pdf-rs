@@ -1,5 +1,6 @@
-# Default branch: saves the BuildKit layers that /ci restores (toolchain, dependency fetch and the
-# Go oracle runs). It builds no check stage. /ci never saves. GitHub removes a cache that nothing
+# Default branch: saves what /ci restores (the BuildKit layers of the toolchain, the dependency fetch
+# and the parity-arm64 Go run; the Go oracle runs of the parity shards). It builds no check stage.
+# /ci never saves. GitHub removes a cache that nothing
 # reads for 7 days: then run this by hand (workflow_dispatch).
 name: ci-cache
 on:
@@ -13,7 +14,9 @@ on:
       - tests/data/**
       - tests/parity/go/**
       - .github/ci/Dockerfile
+      - .dockerignore
       - .github/workflows/ci-cache.yml
+      - .github/workflows/parity.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,6 +24,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  parity:
+    uses: ./.github/workflows/parity.yml
+    with:
+      save: true
+
   warm:
     strategy:
       fail-fast: false
@@ -28,7 +36,6 @@ jobs:
         include:
           - { scope: test, target: deps, runner: ubuntu-24.04 }
           - { scope: arm64, target: deps, runner: ubuntu-24.04-arm }
-          - { scope: parity, target: go-run, runner: ubuntu-24.04 }
           - { scope: parity-arm64, target: go-sub, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
