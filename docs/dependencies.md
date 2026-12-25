@@ -5,7 +5,7 @@ The conventions put dependency reasons here, not in the README. `Cargo.lock` is 
 | Crate | Source | Why |
 |---|---|---|
 | `deflate` | git, `dobbo-ca/deflate-rs`, rev `211232f` | inflate and zlib decoding with limits and cancellation. It only decodes; the encoder is in-crate (`src/filter/goflate`) because Go's output must be reproduced byte for byte |
-| `jpeg` | git, `dobbo-ca/jpeg-rs`, rev `cf437ee` | the image types `src/filter/gojpeg.rs` returns (`Gray`, `YCbCr`, `Rgba`, `Cmyk`, `Rect`, `Subsample`), the error type behind `Error::Jpeg`, and the encoder the tests build JPEGs with. The decode itself is the in-crate port of Go's `image/jpeg` |
+| `jpeg` | git, `dobbo-ca/jpeg-rs`, rev `2780b97` | the image types `src/filter/gojpeg.rs` returns (`Gray`, `YCbCr`, `Rgba`, `Cmyk`, `Rect`, `Subsample`), the error type behind `Error::Jpeg`, and the encoder the tests build JPEGs with. The decode itself is the in-crate port of Go's `image/jpeg` |
 
 Both git dependencies are public GitHub repositories, fetched once in the `deps` stage of
 `.github/ci/Dockerfile`; every later step builds offline.

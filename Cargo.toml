@@ -10,7 +10,7 @@ publish = false
 # The dobbo-ca ports, pinned by git rev (not on crates.io). See docs/design.md section 2.
 [dependencies]
 deflate = { git = "https://github.com/dobbo-ca/deflate-rs", rev = "211232f521f4378efd74f224df2fc05213cec94a" }
-jpeg = { git = "https://github.com/dobbo-ca/jpeg-rs", rev = "cf437ee624d3d06edc31d43733e0bde0f3685e96" }
+jpeg = { git = "https://github.com/dobbo-ca/jpeg-rs", rev = "2780b97886555de71628aa3a754e7cc59e4bf78f", default-features = false }
 
 # The tests parse and decode whole documents; the dependencies run optimised under `cargo test`,
 # this crate keeps overflow checks and debug assertions.
