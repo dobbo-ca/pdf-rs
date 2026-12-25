@@ -7,13 +7,18 @@
 //! workers must stay at most `max_threads`, the calling thread included, and `max_threads = 1`
 //! must never touch a pool. Rayon's scope lets a pool thread borrow the call's
 //! buffers, which `std::thread::scope` cannot do on a reused thread, so nothing here is `unsafe`.
+//! Without the `rayon` feature a pool starts no thread, counts as 1 thread (the caller) and has
+//! no `scope`.
 
 use crate::Error;
 use crate::config::default_threads;
+#[cfg(feature = "rayon")]
+use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 
 /// The stack of a pool thread: the decoders keep their large buffers on the heap.
+#[cfg(feature = "rayon")]
 const THREAD_STACK: usize = 512 << 10;
 
 /// Worker threads for a later phase. Unused today: no entry point takes a pool, and the scope
@@ -22,6 +27,7 @@ const THREAD_STACK: usize = 512 << 10;
 /// `Limits::max_alloc`; its threads' stacks are its owner's.
 #[derive(Clone, Debug)]
 pub struct ThreadPool {
+    #[cfg(feature = "rayon")]
     pool: Arc<rayon::ThreadPool>,
 }
 
@@ -30,6 +36,7 @@ impl ThreadPool {
     ///
     /// # Errors
     /// [`Error::OutOfMemory`] if the operating system will not start the threads.
+    #[cfg(feature = "rayon")]
     pub fn new(threads: usize) -> Result<ThreadPool, Error> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.max(1))
@@ -42,13 +49,27 @@ impl ThreadPool {
         })
     }
 
+    /// A pool that starts no thread, whatever the count: the `rayon` feature is off. Never fails.
+    #[cfg(not(feature = "rayon"))]
+    pub fn new(_threads: usize) -> Result<ThreadPool, Error> {
+        Ok(ThreadPool {})
+    }
+
     /// How many worker threads the pool has.
+    #[cfg(feature = "rayon")]
     pub fn threads(&self) -> usize {
         self.pool.current_num_threads()
     }
 
+    /// Always 1, the calling thread: the `rayon` feature is off.
+    #[cfg(not(feature = "rayon"))]
+    pub fn threads(&self) -> usize {
+        1
+    }
+
     /// Runs `op` in a scope whose spawned jobs may borrow the caller's buffers; the calling
     /// thread takes part. Returns when every job has finished.
+    #[cfg(feature = "rayon")]
     pub fn scope<'scope, OP, R>(&self, op: OP) -> R
     where
         OP: FnOnce(&rayon::Scope<'scope>) -> R,
@@ -138,6 +159,7 @@ mod tests {
         assert_eq!(g.peak(), 3);
     }
 
+    #[cfg(feature = "rayon")]
     #[test]
     fn pool_runs_a_scope_that_borrows() {
         let p = ThreadPool::new(0).unwrap();

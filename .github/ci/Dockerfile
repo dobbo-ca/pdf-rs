@@ -35,6 +35,9 @@ RUN --mount=type=cache,id=pdf-target,target=/src/target \
     cargo fmt --check
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
     find src examples tests -name "*.rs" -exec touch {} + && cargo clippy --locked --all-targets -- -D warnings
+# The build without the `rayon` feature.
+RUN --mount=type=cache,id=pdf-target,target=/src/target \
+    find src examples tests -name "*.rs" -exec touch {} + && cargo clippy --locked --all-targets --no-default-features -- -D warnings
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
     find src examples tests -name "*.rs" -exec touch {} + && cargo test --locked
 RUN --mount=type=cache,id=pdf-target,target=/src/target \

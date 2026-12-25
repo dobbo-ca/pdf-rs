@@ -46,3 +46,7 @@ spawns a new thread per scope, which costs more than a small document's work. Ra
 `in_place_scope` lets a pool thread borrow the call's buffers and lets the calling thread take part
 in the work, and it needs no `unsafe` here. The port conventions allow a pool crate only when it
 is justified; this is the justification. `Cargo.toml` pins the exact version.
+
+The dependency is behind the `rayon` feature, on by default. Without it a `ThreadPool` starts no
+thread, `threads()` is 1 and `ThreadPool::scope`, which names a rayon type, does not exist. jpeg-rs
+still depends on rayon at the pinned rev, so the crate stays in the graph.
