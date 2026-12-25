@@ -95,7 +95,7 @@
 //! * `max_threads` (default [`std::thread::available_parallelism`]): the most threads of one
 //!   call, the calling thread included. 1 spawns no thread and touches no pool; 0 counts as 1.
 //!   The output is the same for every value. Every call is serial today: `max_threads` is
-//!   honoured because no thread is spawned, and no entry point takes a `ThreadPool`.
+//!   honoured because no thread is spawned.
 //! * Shared ledger: [`api::read_with_mem`], [`api::read_and_validate_with_mem`],
 //!   [`api::read_validate_and_optimize_with_mem`] and
 //!   [`api::create_xref_table_with_root_dict_with_mem`] charge the caller's [`Mem`], so several
@@ -176,9 +176,6 @@ pub mod ledger;
 pub mod model;
 pub mod object;
 pub mod optimize;
-/// The worker pool of a later phase; nothing uses it yet and no entry point takes one.
-#[doc(hidden)]
-pub mod par;
 pub mod parse;
 pub mod read;
 pub mod validate;

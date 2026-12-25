@@ -42,7 +42,6 @@ src/
   config.rs           Config, Cmd, Limits, decode_limit, total_decode_limit  model/configuration.go:493-596, internal/streamlimit
   ledger.rs           Ledger, Held (owned), Mem, Bytes                       (tiff-rs ledger.rs, made owned)
   gocap.rs            roundupsize, ReadFrom and Write capacity simulators    bytes/buffer.go:140-269, runtime/msize.go, runtime/sizeclasses.go
-  par.rs              ThreadPool, shared pool, Gauge, ordered commit         (tiff-rs par.rs without the jpeg sub-pool)
   env.rs              WriteEnv (clock, random), Go time formatting           time.Time.String, types/date.go:27
   api.rs              read, read_and_validate, validate, read_validate_and_optimize, properties, write_context
                                                                              pkg/api/api.go:81-431, validate.go, property.go
@@ -131,7 +130,6 @@ Dependencies:
 
 - `deflate` (git, rev `211232f521f4378efd74f224df2fc05213cec94a`). It only decodes; the encoder is in-crate (section 11).
 - `jpeg` (git, rev `cf437ee624d3d06edc31d43733e0bde0f3685e96`), for the decoded image types and the test encoder (section 11).
-- `rayon = "=1.12.0"` for the pool, as tiff-rs uses. Justified in docs/threading.md.
 
 There are no other dependencies.
 
@@ -404,7 +402,6 @@ order-dependent. So:
   - The calling thread commits each result at the point where Go first touches that stream (read.go:658-671). There it applies `ChargeObjectStreamEntries`, the cap budget and `MaxParsedBytes`.
   - When Go's effective limit `L'` is below the prefetch limit, the commit rule gives the same answer as a serial decode at `L'`: if the partial output is longer than `L'`, the result is Go's limit error; otherwise it is the prefetched result. This works because Go stops reading at `L' + 1` (filter.go:185-191).
   - A worker that cannot charge the ledger drops its prefetch, and that stream decodes serially. Speculation never creates an error.
-- **Pool:** tiff-rs par.rs without the jpeg sub-pool. Unused today: no entry point takes a pool. `max_threads = 1` must never touch the pool.
 - **Serial on purpose:** validation, optimize, the writer, `extract_image` (it changes the shared budget) and PNG deflate (bit-exact).
 
 ## 10. Determinism

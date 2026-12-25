@@ -59,8 +59,8 @@ takes `cancel` and returns `Error::Cancelled` at its next check. Defaults are pd
 - Several documents of one call share one ledger through the `_with_mem` entry points
   (`api::read_with_mem` and its siblings): the caller's `Mem` caps the whole call and each
   document's `max_alloc` is not used (docs/limits.md, "Shared ledger").
-- Every call is serial today: `max_threads` is honoured because no thread is spawned, and no entry
-  point takes a `ThreadPool`. The output is the same for every value.
+- Every call is serial today: `max_threads` is honoured because no thread is spawned. The output is
+  the same for every value.
 
 ## Docs
 

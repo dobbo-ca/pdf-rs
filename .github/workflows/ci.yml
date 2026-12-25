@@ -10,9 +10,27 @@ jobs:
   # layers are saved to the Actions cache (one scope per job), so a later run reuses them.
   # The arm64 jobs run natively on ubuntu-24.04-arm.
   # A PR needs `test` and `licenses`; arm64, parity and parity-arm64 run on main and on workflow_dispatch.
-  test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  # test (stage ci): fmt, clippy, the tests and the aarch64 cross build.
+  # arm64: the tests on native aarch64.
+  # parity: the Go oracle (vendored under tests/parity/go) and examples/oracle.rs run the same
+  #   inputs; the two output trees must be equal (the Rust oracle runs with -threads 1 and with the
+  #   default).
+  # parity-arm64: the oracle example on native aarch64, run on a subset of the parity inputs and
+  #   diffed with Go.
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"name":"test","target":"ci","runner":"ubuntu-24.04","timeout":30}]'
+          || '[{"name":"test","target":"ci","runner":"ubuntu-24.04","timeout":30},
+          {"name":"arm64","target":"arm64","runner":"ubuntu-24.04-arm","timeout":45},
+          {"name":"parity","target":"parity","runner":"ubuntu-24.04","timeout":120},
+          {"name":"parity-arm64","target":"parity-arm64","runner":"ubuntu-24.04-arm","timeout":120}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { lfs: false }
@@ -26,13 +44,13 @@ jobs:
         with:
           context: .
           file: .github/ci/Dockerfile
-          target: ci
+          target: ${{ matrix.target }}
           push: false
           outputs: type=cacheonly
-          cache-from: type=gha,scope=pdf-rs-test
+          cache-from: type=gha,scope=pdf-rs-${{ matrix.name }}
           # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
           # could read it, and the export takes about two minutes.
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=pdf-rs-test' || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope=pdf-rs-{0}', matrix.name) || '' }}
 
   # The licence of every crate in the graph (deny.toml). It needs no build, so it runs on PRs.
   licenses:
@@ -44,76 +62,3 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check licenses
-
-  # The tests on native aarch64.
-  arm64:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { lfs: false }
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: .github/ci/Dockerfile
-          target: arm64
-          push: false
-          outputs: type=cacheonly
-          cache-from: type=gha,scope=pdf-rs-arm64
-          cache-to: type=gha,mode=max,scope=pdf-rs-arm64
-
-  # The Go oracle (vendored under tests/parity/go) and examples/oracle.rs run the same inputs; the
-  # two output trees must be equal (the Rust oracle runs with -threads 1 and with the default).
-  parity:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { lfs: false }
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: .github/ci/Dockerfile
-          target: parity
-          push: false
-          outputs: type=cacheonly
-          cache-from: type=gha,scope=pdf-rs-parity
-          cache-to: type=gha,mode=max,scope=pdf-rs-parity
-
-  # The oracle example on native aarch64, run on a subset of the parity inputs and diffed with Go.
-  parity-arm64:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { lfs: false }
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: .github/ci/Dockerfile
-          target: parity-arm64
-          push: false
-          outputs: type=cacheonly
-          cache-from: type=gha,scope=pdf-rs-parity-arm64
-          cache-to: type=gha,mode=max,scope=pdf-rs-parity-arm64

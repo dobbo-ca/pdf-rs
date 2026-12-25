@@ -3,8 +3,8 @@
 ## No `unsafe`
 
 The crate has `#![forbid(unsafe_code)]` and no SIMD kernel, so there is no `unsafe` block, no
-`unsafe fn`, no FFI and no `-sys` or `cc`/`bindgen` dependency to inventory. Threading (see
-[threading.md](threading.md)) uses rayon's safe scope API. If a benchmark ever demands a kernel,
+`unsafe fn`, no FFI and no `-sys` or `cc`/`bindgen` dependency to inventory. No call spawns a thread
+([threading.md](threading.md)). If a benchmark ever demands a kernel,
 the convention applies: switch the root to `#![deny(unsafe_code)]`, put `#[allow(unsafe_code)]` on
 that module only, validate every length at its boundary in safe code, and give each `unsafe`
 block a `// SAFETY:` comment naming the invariant and where it is checked.

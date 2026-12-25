@@ -1,8 +1,6 @@
-//! The peak of live threads during a call against `Limits::max_threads` (round-c item 6), and
-//! `max_threads = 1` leaving the shared pool unstarted. Its own test binary, so no other test
-//! starts the pool, and one `#[test]`, so the harness runs nothing else beside it. The thread
-//! count is read from `/proc/self/task`, so this is Linux only; `par::Gauge` is not wired to any
-//! call yet (phase 1 is serial, docs/threading.md).
+//! The peak of live threads during a call against `Limits::max_threads` (round-c item 6). Its own
+//! test binary with one `#[test]`, so the harness runs nothing else beside it. The thread count is
+//! read from `/proc/self/task`, so this is Linux only (phase 1 is serial, docs/threading.md).
 
 #![cfg(target_os = "linux")]
 
@@ -60,13 +58,9 @@ fn run(max_threads: usize) -> (usize, usize) {
 
 #[test]
 fn threads_stay_within_max_threads() {
-    // max_threads = 1 first: no thread is spawned and the shared pool is not started.
+    // max_threads = 1 first: no thread is spawned.
     let (base, peak) = run(1);
     assert_eq!(peak, base, "max_threads 1 spawned a thread");
-    assert!(
-        !pdf::par::shared_pool_started(),
-        "max_threads 1 started the shared pool"
-    );
 
     // The calling thread counts in max_threads, so a call adds at most max_threads - 1 threads.
     for max_threads in [2, pdf::config::default_threads()] {

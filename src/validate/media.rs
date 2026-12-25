@@ -4,8 +4,7 @@
 //! What other packages call: [`validate_rendition_dict`] (actions, name trees),
 //! [`validate_media_object`] (3D streams, rich media), and the rendition page index functions
 //! [`record_rendition_page`] (page tree walk), [`validate_rendition_page_membership`],
-//! [`rendition_page_annotations`] and [`clear_rendition_page_annotations`] (rendition actions,
-//! annotations).
+//! [`rendition_page_annotations`] (rendition actions, annotations).
 //!
 //! Differences from Go:
 //!
@@ -1442,11 +1441,6 @@ pub fn rendition_page_annotations(
         .annotations
         .insert(obj_nr, refs.clone());
     Ok(refs)
-}
-
-/// `clearRenditionPageAnnotations`.
-pub fn clear_rendition_page_annotations(v: &mut Validator<'_>, obj_nr: i64) {
-    v.st.rendition_pages.annotations.remove(&obj_nr);
 }
 
 /// `mediaValidationKind`: the role of a media object whose structural validation is remembered.
