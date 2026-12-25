@@ -126,30 +126,41 @@ const IV384: [u64; 8] = [
     0x47b5481dbefa4fa4,
 ];
 
-/// The message padded as SHA-2 requires: `0x80`, zeros, then the bit length big-endian in
-/// `len_bytes` bytes (8 for SHA-256, 16 for SHA-512), to a multiple of `block`.
-fn pad(data: &[u8], block: usize, len_bytes: usize) -> Vec<u8> {
+/// The end of a message of `len` bytes, `data` being its last ones, padded as SHA-2 requires:
+/// `0x80`, zeros, then the bit length big-endian in `len_bytes` bytes (8 for SHA-256, 16 for
+/// SHA-512), to a multiple of `block`.
+fn pad(data: &[u8], len: usize, block: usize, len_bytes: usize) -> Vec<u8> {
     let mut v = Vec::with_capacity(data.len() + block + len_bytes);
     v.extend_from_slice(data);
     v.push(0x80);
     while v.len() % block != block - len_bytes {
         v.push(0);
     }
-    let bits = (data.len() as u128).wrapping_mul(8);
+    let bits = (len as u128).wrapping_mul(8);
     v.extend_from_slice(&bits.to_be_bytes()[16 - len_bytes..]);
     v
 }
 
+/// One round of SHA-256. `d` and `h` are the only variables written: the caller renames the
+/// eight from round to round instead of moving their values.
+macro_rules! round256 {
+    ($a:ident $b:ident $c:ident $d:ident $e:ident $f:ident $g:ident $h:ident, $kw:expr) => {
+        let t1 = $h
+            .wrapping_add($e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25))
+            .wrapping_add($g ^ ($e & ($f ^ $g)))
+            .wrapping_add($kw);
+        let t2 = ($a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22))
+            .wrapping_add(($a & $b) | ($c & ($a | $b)));
+        $d = $d.wrapping_add(t1);
+        $h = t1.wrapping_add(t2);
+    };
+}
+
 fn block256(h: &mut [u32; 8], p: &[u8]) {
     let mut w = [0u32; 64];
-    for chunk in p.chunks_exact(64) {
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[4 * i],
-                chunk[4 * i + 1],
-                chunk[4 * i + 2],
-                chunk[4 * i + 3],
-            ]);
+    for chunk in p.as_chunks::<64>().0 {
+        for (w, b) in w.iter_mut().zip(chunk.as_chunks::<4>().0) {
+            *w = u32::from_be_bytes(*b);
         }
         for i in 16..64 {
             let v1 = w[i - 2];
@@ -162,22 +173,15 @@ fn block256(h: &mut [u32; 8], p: &[u8]) {
                 .wrapping_add(w[i - 16]);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
-        for i in 0..64 {
-            let t1 = hh
-                .wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25))
-                .wrapping_add((e & f) ^ (!e & g))
-                .wrapping_add(K256[i])
-                .wrapping_add(w[i]);
-            let t2 = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22))
-                .wrapping_add((a & b) ^ (a & c) ^ (b & c));
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
+        for (k, w) in K256.as_chunks::<8>().0.iter().zip(w.as_chunks::<8>().0) {
+            round256!(a b c d e f g hh, k[0].wrapping_add(w[0]));
+            round256!(hh a b c d e f g, k[1].wrapping_add(w[1]));
+            round256!(g hh a b c d e f, k[2].wrapping_add(w[2]));
+            round256!(f g hh a b c d e, k[3].wrapping_add(w[3]));
+            round256!(e f g hh a b c d, k[4].wrapping_add(w[4]));
+            round256!(d e f g hh a b c, k[5].wrapping_add(w[5]));
+            round256!(c d e f g hh a b, k[6].wrapping_add(w[6]));
+            round256!(b c d e f g hh a, k[7].wrapping_add(w[7]));
         }
         for (s, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
             *s = s.wrapping_add(v);
@@ -230,7 +234,10 @@ fn block512(h: &mut [u64; 8], p: &[u8]) {
 /// `sha256.Sum256`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = IV256;
-    block256(&mut h, &pad(data, 64, 8));
+    // The whole blocks are hashed where they are; only the end is copied to be padded.
+    let (blocks, tail) = data.split_at(data.len() - data.len() % 64);
+    block256(&mut h, blocks);
+    block256(&mut h, &pad(tail, data.len(), 64, 8));
     let mut out = [0u8; 32];
     for (o, v) in out.chunks_exact_mut(4).zip(h) {
         o.copy_from_slice(&v.to_be_bytes());
@@ -240,7 +247,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 fn sum512(iv: [u64; 8], data: &[u8]) -> [u8; 64] {
     let mut h = iv;
-    block512(&mut h, &pad(data, 128, 16));
+    block512(&mut h, &pad(data, data.len(), 128, 16));
     let mut out = [0u8; 64];
     for (o, v) in out.chunks_exact_mut(8).zip(h) {
         o.copy_from_slice(&v.to_be_bytes());
