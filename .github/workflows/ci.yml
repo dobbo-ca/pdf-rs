@@ -1,15 +1,25 @@
 name: ci
-on: { pull_request: {}, push: { branches: [main] }, workflow_dispatch: {} }
+on:
+  pull_request: {}
+  push: { branches: [main] }
+  workflow_dispatch: {}
+  workflow_call:
+    inputs:
+      ref:
+        description: PR head to test (set by pr.yml)
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # In a /ci run inputs.ref is the PR head; github.ref and github.workflow are the caller's.
+  group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 jobs:
   # The checks run inside .github/ci/Dockerfile under BuildKit on GitHub-hosted runners. The
   # layers are saved to the Actions cache (one scope per job), so a later run reuses them.
   # The arm64 jobs run natively on ubuntu-24.04-arm.
-  # A PR needs `test` and `licenses`; arm64, parity and parity-arm64 run on main and on workflow_dispatch.
+  # A PR needs `test` and `licenses`; arm64, parity and parity-arm64 run on /ci, main and workflow_dispatch.
   # test (stage ci): fmt, clippy, the tests and the aarch64 cross build.
   # arm64: the tests on native aarch64.
   # parity: the Go oracle (vendored under tests/parity/go) and examples/oracle.rs run the same
@@ -33,7 +43,7 @@ jobs:
           {"name":"parity-arm64","target":"parity-arm64","runner":"ubuntu-24.04-arm","timeout":120}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { lfs: false }
+        with: { lfs: false, ref: '${{ inputs.ref }}', persist-credentials: false }
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
@@ -49,8 +59,8 @@ jobs:
           outputs: type=cacheonly
           cache-from: type=gha,scope=pdf-rs-${{ matrix.name }}
           # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
-          # could read it, and the export takes about two minutes.
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope=pdf-rs-{0}', matrix.name) || '' }}
+          # could read it, and the export takes about two minutes. A /ci run only reads.
+          cache-to: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && format('type=gha,mode=max,scope=pdf-rs-{0}', matrix.name) || '' }}
 
   # The licence of every crate in the graph (deny.toml). It needs no build, so it runs on PRs.
   licenses:
@@ -58,7 +68,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { lfs: false }
+        with: { lfs: false, ref: '${{ inputs.ref }}', persist-credentials: false }
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check licenses
