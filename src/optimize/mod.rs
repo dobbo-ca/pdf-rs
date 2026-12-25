@@ -1104,13 +1104,18 @@ impl Optimizer<'_> {
             return Ok(None);
         }
 
+        // This form is copied once, not once for each cached form.
+        let Some(a) = self.table_stream(obj_nr) else {
+            return Ok(None);
+        };
+        let a = Object::Stream(Box::new(a));
         for nr in cached {
-            let (Some(a), Some(b)) = (self.table_stream(obj_nr), self.table_stream(nr)) else {
+            let Some(b) = self.table_stream(nr) else {
                 continue;
             };
             let same = equal_objects(
                 self.x,
-                &Object::Stream(Box::new(a)),
+                &a,
                 &Object::Stream(Box::new(b)),
                 &[],
                 self.cancel,
