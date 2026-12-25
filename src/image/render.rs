@@ -338,6 +338,7 @@ fn valid_bpc(bpc: i64) -> bool {
 }
 
 /// `packedImageSample`: sample number `sample` of the row that starts at `row_offset`.
+#[inline]
 fn packed_image_sample(
     b: &[u8],
     row_offset: usize,
@@ -361,15 +362,8 @@ fn packed_image_sample(
     Ok(shifted & max_val_for_bits(bpc) as u16)
 }
 
-/// `decodedImageSample`: the sample as 8 bits, through the Decode array.
-fn decoded_image_sample(
-    im: &PdfImage<'_>,
-    row_offset: usize,
-    sample: usize,
-    component: usize,
-) -> Result<u8, Error> {
-    let bpc = to_us(im.bpc)?;
-    let v = packed_image_sample(im.content, row_offset, sample, bpc)?;
+/// `decodedImageSample`: the sample value `v` of `bpc` bits as 8 bits, through the Decode array.
+fn decoded_image_sample(im: &PdfImage<'_>, v: u16, bpc: usize, component: usize) -> u8 {
     let r = im
         .decode
         .get(component)
@@ -377,12 +371,42 @@ fn decoded_image_sample(
         .unwrap_or(ColRange { min: 0.0, max: 1.0 });
     let f = r.min + f64::from(v) * (r.max - r.min) / f64::from(max_val_for_bits(bpc));
     if f <= 0.0 {
-        return Ok(0);
+        return 0;
     }
     if f >= 1.0 {
-        return Ok(255);
+        return 255;
     }
-    Ok(go_u8(f * 255.0))
+    go_u8(f * 255.0)
+}
+
+/// [`decoded_image_sample`] of every value of one component. A sample of 16 bits is looked at
+/// by itself, so its table stays zero.
+fn sample_table(im: &PdfImage<'_>, bpc: usize, component: usize) -> [u8; 256] {
+    let mut t = [0u8; 256];
+    if bpc <= 8 {
+        for (v, out) in (0u16..=max_val_for_bits(bpc) as u16).zip(&mut t) {
+            *out = decoded_image_sample(im, v, bpc, component);
+        }
+    }
+    t
+}
+
+/// Sample number `sample` of the row that starts at `row_offset`, as 8 bits; `table` is the
+/// [`sample_table`] of its component.
+#[inline(always)]
+fn row_sample(
+    im: &PdfImage<'_>,
+    table: &[u8; 256],
+    row_offset: usize,
+    sample: usize,
+    bpc: usize,
+    component: usize,
+) -> Result<u8, Error> {
+    let v = packed_image_sample(im.content, row_offset, sample, bpc)?;
+    if bpc <= 8 {
+        return Ok(table[usize::from(v as u8)]);
+    }
+    Ok(decoded_image_sample(im, v, bpc, component))
 }
 
 /// `cmykSample`: the sample as 8 bits.
@@ -516,11 +540,13 @@ fn render_device_gray_to_png(env: Env<'_>, im: &PdfImage<'_>) -> Result<Rendered
     dims(im)?;
 
     let (mut pix, _held) = new_pix(env, w, h, 4)?;
+    let bpc = to_us(im.bpc)?;
+    let table = sample_table(im, bpc, 0);
     for y in 0..h {
         check(env.cancel)?;
         let row_offset = y * row_bytes;
         for x in 0..w {
-            let v = decoded_image_sample(im, row_offset, x, 0)?;
+            let v = row_sample(im, &table, row_offset, x, bpc, 0)?;
             let alpha = alpha_at(im, y * w + x)?;
             put_pixel(&mut pix, y * w + x, [v, v, v, alpha]);
         }
@@ -538,6 +564,8 @@ fn render_rgb_to_png(env: Env<'_>, im: &PdfImage<'_>, context: &str) -> Result<R
     dims(im)?;
 
     let (mut pix, _held) = new_pix(env, w, h, 4)?;
+    let bpc = to_us(im.bpc)?;
+    let tables: [[u8; 256]; 3] = std::array::from_fn(|c| sample_table(im, bpc, c));
     for y in 0..h {
         check(env.cancel)?;
         let row_offset = y * row_bytes;
@@ -545,9 +573,9 @@ fn render_rgb_to_png(env: Env<'_>, im: &PdfImage<'_>, context: &str) -> Result<R
             let sample = x * 3;
             let alpha = alpha_at(im, y * w + x)?;
             let px = [
-                decoded_image_sample(im, row_offset, sample, 0)?,
-                decoded_image_sample(im, row_offset, sample + 1, 1)?,
-                decoded_image_sample(im, row_offset, sample + 2, 2)?,
+                row_sample(im, &tables[0], row_offset, sample, bpc, 0)?,
+                row_sample(im, &tables[1], row_offset, sample + 1, bpc, 1)?,
+                row_sample(im, &tables[2], row_offset, sample + 2, bpc, 2)?,
                 alpha,
             ];
             put_pixel(&mut pix, y * w + x, px);
