@@ -8,7 +8,9 @@
 # parity.yml passes this tag with its digest, which is part of the key of the Go oracle cache.
 ARG GO_IMAGE=golang:1.27-bookworm
 
-FROM rust:1.99.1-bookworm AS toolchain
+FROM rust:1.100.1-bookworm AS toolchain
+# Docker Hub has no rust:1.101 image yet, so rustup installs the compiler.
+RUN rustup toolchain install 1.101.0 --profile minimal -c rustfmt,clippy && rustup default 1.101.0
 RUN rustup component add rustfmt clippy && rustup target add aarch64-unknown-linux-gnu
 WORKDIR /src
 
