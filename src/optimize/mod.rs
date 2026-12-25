@@ -1113,14 +1113,10 @@ impl Optimizer<'_> {
             let Some(b) = self.table_stream(nr) else {
                 continue;
             };
-            let same = equal_objects(
-                self.x,
-                &a,
-                &Object::Stream(Box::new(b)),
-                &[],
-                self.cancel,
-            )
-            .map_err(|e| e.context(format!("compare form XObject obj#{obj_nr} with obj#{nr}")))?;
+            let same = equal_objects(self.x, &a, &Object::Stream(Box::new(b)), &[], self.cancel)
+                .map_err(|e| {
+                    e.context(format!("compare form XObject obj#{obj_nr} with obj#{nr}"))
+                })?;
             if same {
                 let kept = self.kept_ref(nr);
                 self.x.increment_ref_count(kept);
