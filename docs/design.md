@@ -31,9 +31,8 @@ marked as such in section 16.
 
 ## 2. Crate layout
 
-Package `pdf`, edition 2024, toolchain 1.101.0, with `#![forbid(unsafe_code)]`. There are no SIMD
-kernels. If a benchmark later demands one, switch to the convention's `deny` and add `#[allow]` on
-the kernel module only.
+Package `pdf`, edition 2024, toolchain 1.101.0, with `#![deny(unsafe_code)]`. One kernel module,
+`crypto::aes_hw` (the CPU's AES instructions), has `#[allow(unsafe_code)]` ([safety.md](safety.md)).
 
 ```
 src/

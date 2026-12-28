@@ -131,10 +131,9 @@ Go time; every class is below 1.10 in both tables (15 classes, 42 files).
 One file is over 1.10 at default threads: `write-fallback__aes-256.pdf` at 1.12 (Go 8.770 ms/MB, Rust
 9.832 ms/MB); its class is 0.91, and the same file is 1.00 single-threaded (Go 9.819 ms/MB, Rust
 9.836 ms/MB). The file is AES-256
-encrypted, so the time is the cipher: Rust's AES is the portable table code (a port of Go's
-`aes_generic.go`) and Go's AES uses AES-NI. The crate forbids `unsafe` by default, but
-the port conventions allow an `#[allow(unsafe_code)]` kernel module for a Go assembly
-fast path, so an AES-NI kernel is possible and is not ported. Go's
+encrypted, so the time is the cipher. These numbers come from before the AES kernel: Rust's AES
+was the portable table code (a port of Go's `aes_generic.go`) and Go's AES uses AES-NI. Rust now
+uses AES-NI or the ARMv8 AES instructions when the CPU has them (`src/crypto/aes_hw.rs`). Go's
 single-threaded figure for the file is 9.819 ms/MB against 8.770 at default threads, so the 1.12 comes
 from Go's default-threads run being faster, not from Rust being slower. `bench.sh` marks a file over
 1.10 without failing the run, as here.
