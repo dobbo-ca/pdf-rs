@@ -2,7 +2,7 @@
 //! on aarch64), for [`super::aes::Aes`]. The results are those of the portable code, which runs
 //! on a CPU without them.
 //!
-//! The only `unsafe` of the crate: a call into a `#[target_feature]` function is unsafe because
+//! The `unsafe` of this module (the other is in `sha_hw.rs`): a call into a `#[target_feature]` function is unsafe because
 //! the CPU may lack the feature. A [`Hw`] exists only when it has it ([`Hw::new`]). The blocks
 //! and round keys go to and from the registers by value, with no pointer and no `unsafe`.
 
