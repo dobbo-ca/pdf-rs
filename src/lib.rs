@@ -134,7 +134,7 @@
 //! | `max_threads` | `available_parallelism` | threads, the caller included |
 //!
 //! A Rust port of dobbo-ca/pdf-go at 113d693.
-// `crypto::aes_hw` alone allows it (docs/safety.md).
+// `crypto::aes_hw` and `crypto::sha_hw` alone allow it (docs/safety.md).
 #![deny(unsafe_code)]
 // The ported code keeps Go's index loops and long argument lists.
 #![allow(

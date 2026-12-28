@@ -31,8 +31,9 @@ marked as such in section 16.
 
 ## 2. Crate layout
 
-Package `pdf`, edition 2024, toolchain 1.101.0, with `#![deny(unsafe_code)]`. One kernel module,
-`crypto::aes_hw` (the CPU's AES instructions), has `#[allow(unsafe_code)]` ([safety.md](safety.md)).
+Package `pdf`, edition 2024, toolchain 1.101.0, with `#![deny(unsafe_code)]`. Two kernel modules,
+`crypto::aes_hw` and `crypto::sha_hw` (the CPU's AES and SHA-256 instructions), have
+`#[allow(unsafe_code)]` ([safety.md](safety.md)).
 
 ```
 src/
