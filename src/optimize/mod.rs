@@ -1079,7 +1079,11 @@ impl Optimizer<'_> {
             return Ok(None);
         }
 
-        let length = |op: &Optimizer<'_>, nr: i64| op.table_stream(nr).map(|sd| sd.stream_length);
+        // Read in place: a copy of every cached stream dict per form cost a validate 7%.
+        let length = |op: &Optimizer<'_>, nr: i64| match &op.x.table.get(&nr)?.object {
+            Some(EntryObject::Obj(Object::Stream(sd))) => Some(sd.stream_length),
+            _ => None,
+        };
         let Some(this_length) = length(&*self, obj_nr) else {
             return Ok(None);
         };
