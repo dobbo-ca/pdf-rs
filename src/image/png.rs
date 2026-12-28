@@ -160,29 +160,20 @@ impl Bufio {
 }
 
 /// `abs8`: the absolute value of a byte interpreted as a signed int8.
-fn abs8(d: u8) -> i64 {
-    if d < 128 {
-        i64::from(d)
-    } else {
-        256 - i64::from(d)
-    }
+fn abs8(d: u8) -> u8 {
+    d.min(d.wrapping_neg())
 }
 
-/// `paeth` (image/png/paeth.go).
+/// `paeth` (image/png/paeth.go). No branches, so that the filter loop vectorises.
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let pc = i64::from(c);
-    let pa = i64::from(b) - pc;
-    let pb = i64::from(a) - pc;
+    let pc = i16::from(c);
+    let pa = i16::from(b) - pc;
+    let pb = i16::from(a) - pc;
     let pc = (pa + pb).abs();
     let pa = pa.abs();
     let pb = pb.abs();
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
-    } else {
-        c
-    }
+    let bc = if pb <= pc { b } else { c };
+    if (pa <= pb) & (pa <= pc) { a } else { bc }
 }
 
 const FT_NONE: usize = 0;
@@ -190,6 +181,58 @@ const FT_SUB: usize = 1;
 const FT_UP: usize = 2;
 const FT_AVERAGE: usize = 3;
 const FT_PAETH: usize = 4;
+
+/// The bytes a filter does between two looks at its early exit. A fixed count, so that the
+/// compiler vectorises the loop.
+const BLOCK: usize = 64;
+
+/// The sum of `abs8` over `p`, at most [`BLOCK`] bytes (so it fits a `u16`).
+fn abs_sum(p: &[u8]) -> u64 {
+    u64::from(p.iter().map(|&d| u16::from(abs8(d))).sum::<u16>())
+}
+
+/// Writes `cur[i] - pred(x[i], y[i], z[i])` to `out` and adds its `abs8` to `sum`, stopping
+/// after a block once `sum` reaches `best`: the filter has lost then, and the rest of its row is
+/// not read. All five slices have the length of `out`.
+#[inline(always)]
+fn residuals(
+    out: &mut [u8],
+    cur: &[u8],
+    [x, y, z]: [&[u8]; 3],
+    mut sum: u64,
+    best: u64,
+    pred: impl Fn(u8, u8, u8) -> u8,
+) -> u64 {
+    let n = out.len();
+    let (cur, x, y, z) = (&cur[..n], &x[..n], &y[..n], &z[..n]);
+    let (blocks, tail) = out.as_chunks_mut::<BLOCK>();
+    let done = n - tail.len();
+    let inputs = cur
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .zip(x.as_chunks::<BLOCK>().0);
+    let inputs = inputs
+        .zip(y.as_chunks::<BLOCK>().0)
+        .zip(z.as_chunks::<BLOCK>().0);
+    for (o, (((cur, x), y), z)) in blocks.iter_mut().zip(inputs) {
+        if sum >= best {
+            return sum;
+        }
+        let o: &mut [u8; BLOCK] = o;
+        for k in 0..BLOCK {
+            o[k] = cur[k].wrapping_sub(pred(x[k], y[k], z[k]));
+        }
+        sum += abs_sum(o);
+    }
+    if sum < best {
+        for (k, o) in (done..n).zip(tail.iter_mut()) {
+            *o = cur[k].wrapping_sub(pred(x[k], y[k], z[k]));
+        }
+        sum += abs_sum(tail);
+    }
+    sum
+}
 
 /// `filter`: chooses the filter for the current row, which is `rows[0]`, and applies it. The
 /// return value is the index of the filter and also of the row that has had it applied. Every
@@ -203,29 +246,20 @@ fn filter(rows: &mut [Vec<u8>; 5], pr: &[u8], bpp: usize) -> usize {
     let cdat4 = &mut r4[1..];
     let pdat = &pr[1..];
     let n = cdat0.len();
+    // `left` and `upleft` are the bytes `bpp` before those from `bpp` on.
+    let (left, upleft) = (&cdat0[..n - bpp], &pdat[..n - bpp]);
 
     // The up filter.
-    let mut sum = 0i64;
-    for i in 0..n {
-        cdat2[i] = cdat0[i].wrapping_sub(pdat[i]);
-        sum += abs8(cdat2[i]);
-    }
-    let mut best = sum;
+    let mut best = residuals(cdat2, cdat0, [pdat; 3], 0, u64::MAX, |_, b, _| b);
     let mut filter = FT_UP;
 
     // The Paeth filter.
-    sum = 0;
     for i in 0..bpp {
         cdat4[i] = cdat0[i].wrapping_sub(pdat[i]);
-        sum += abs8(cdat4[i]);
     }
-    for i in bpp..n {
-        cdat4[i] = cdat0[i].wrapping_sub(paeth(cdat0[i - bpp], pdat[i], pdat[i - bpp]));
-        sum += abs8(cdat4[i]);
-        if sum >= best {
-            break;
-        }
-    }
+    let mut sum = abs_sum(&cdat4[..bpp]);
+    let x = [left, &pdat[bpp..], upleft];
+    sum = residuals(&mut cdat4[bpp..], &cdat0[bpp..], x, sum, best, paeth);
     if sum < best {
         best = sum;
         filter = FT_PAETH;
@@ -233,8 +267,8 @@ fn filter(rows: &mut [Vec<u8>; 5], pr: &[u8], bpp: usize) -> usize {
 
     // The none filter.
     sum = 0;
-    for &d in cdat0.iter() {
-        sum += abs8(d);
+    for block in cdat0.chunks(BLOCK) {
+        sum += abs_sum(block);
         if sum >= best {
             break;
         }
@@ -245,37 +279,30 @@ fn filter(rows: &mut [Vec<u8>; 5], pr: &[u8], bpp: usize) -> usize {
     }
 
     // The sub filter.
-    sum = 0;
-    for i in 0..bpp {
-        cdat1[i] = cdat0[i];
-        sum += abs8(cdat1[i]);
-    }
-    for i in bpp..n {
-        cdat1[i] = cdat0[i].wrapping_sub(cdat0[i - bpp]);
-        sum += abs8(cdat1[i]);
-        if sum >= best {
-            break;
-        }
-    }
+    cdat1[..bpp].copy_from_slice(&cdat0[..bpp]);
+    sum = abs_sum(&cdat1[..bpp]);
+    sum = residuals(
+        &mut cdat1[bpp..],
+        &cdat0[bpp..],
+        [left; 3],
+        sum,
+        best,
+        |a, _, _| a,
+    );
     if sum < best {
         best = sum;
         filter = FT_SUB;
     }
 
     // The average filter.
-    sum = 0;
     for i in 0..bpp {
         cdat3[i] = cdat0[i].wrapping_sub(pdat[i] / 2);
-        sum += abs8(cdat3[i]);
     }
-    for i in bpp..n {
-        let avg = ((usize::from(cdat0[i - bpp]) + usize::from(pdat[i])) / 2) as u8;
-        cdat3[i] = cdat0[i].wrapping_sub(avg);
-        sum += abs8(cdat3[i]);
-        if sum >= best {
-            break;
-        }
-    }
+    sum = abs_sum(&cdat3[..bpp]);
+    let x = [left, &pdat[bpp..], upleft];
+    sum = residuals(&mut cdat3[bpp..], &cdat0[bpp..], x, sum, best, |a, b, _| {
+        ((u16::from(a) + u16::from(b)) / 2) as u8
+    });
     if sum < best {
         filter = FT_AVERAGE;
     }
@@ -554,6 +581,67 @@ pub(crate) mod tests {
         let d = decode(&png);
         assert_eq!(d.color_type, CT_TRUE_COLOR_ALPHA);
         assert_eq!(d.pixels, pix);
+    }
+
+    /// `filter` against Go's rule without the blocks and early exits: the first of Up, Paeth,
+    /// None, Sub and Average with the smallest sum, and that filter's row. The widths cross the
+    /// block boundaries.
+    #[test]
+    fn filter_picks_the_first_smallest_sum() {
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for n in (1..=200).chain([255, 256, 257, 1024, 1031]) {
+            for bpp in [1, 3, 4] {
+                if n % bpp != 0 {
+                    continue;
+                }
+                // Noise, small values (ties and near ties), constants and a ramp.
+                for kind in 0..4 {
+                    let mut row = |i: usize| match kind {
+                        0 => next(),
+                        1 => next() % 3,
+                        2 => 200,
+                        _ => i as u8,
+                    };
+                    let cur: Vec<u8> = (0..n).map(&mut row).collect();
+                    let prev: Vec<u8> = (0..n).map(&mut row).collect();
+                    let residual = |ft: usize, i: usize| {
+                        let a = if i >= bpp { cur[i - bpp] } else { 0 };
+                        let c = if i >= bpp { prev[i - bpp] } else { 0 };
+                        let b = prev[i];
+                        cur[i].wrapping_sub(match ft {
+                            FT_SUB => a,
+                            FT_UP => b,
+                            FT_AVERAGE => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                            FT_PAETH => paeth(a, b, c),
+                            _ => 0,
+                        })
+                    };
+                    let want = [FT_UP, FT_PAETH, FT_NONE, FT_SUB, FT_AVERAGE]
+                        .into_iter()
+                        .min_by_key(|&ft| {
+                            (0..n)
+                                .map(|i| u64::from(abs8(residual(ft, i))))
+                                .sum::<u64>()
+                        })
+                        .unwrap();
+                    let mut rows: [Vec<u8>; 5] = std::array::from_fn(|_| vec![0; n + 1]);
+                    rows[0][1..].copy_from_slice(&cur);
+                    let pr = [&[0][..], &prev].concat();
+                    assert_eq!(
+                        filter(&mut rows, &pr, bpp),
+                        want,
+                        "n={n} bpp={bpp} kind={kind}"
+                    );
+                    for i in 0..n {
+                        assert_eq!(rows[want][i + 1], residual(want, i), "n={n} byte {i}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
