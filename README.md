@@ -2,7 +2,8 @@
 
 Reading, validating, optimizing and writing PDF files under strict resource limits, in Rust: the
 part of [dobbo-ca/pdf-go](https://github.com/dobbo-ca/pdf-go) (a pdfcpu fork) at 113d693 that
-byblos uses, output-compatible with it. Pure Rust, no `unsafe` (`#![forbid(unsafe_code)]`).
+byblos uses, output-compatible with it. Pure Rust. `unsafe` is denied (`#![deny(unsafe_code)]`), except for the run-time-detected CPU
+kernels ([docs/safety.md](docs/safety.md)).
 Apache-2.0; see `NOTICE`. It depends on the deflate-rs and jpeg-rs ports
 ([docs/dependencies.md](docs/dependencies.md)). Out of scope: everything byblos never calls
 (stamping, merging, forms, signing, ...); see [docs/scope.md](docs/scope.md).
