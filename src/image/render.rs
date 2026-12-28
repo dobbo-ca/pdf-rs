@@ -361,39 +361,73 @@ fn packed_image_sample(
     Ok(shifted & max_val_for_bits(bpc) as u16)
 }
 
-/// `decodedImageSample`: the sample as 8 bits, through the Decode array.
-fn decoded_image_sample(
-    im: &PdfImage<'_>,
-    row_offset: usize,
-    sample: usize,
-    component: usize,
-) -> Result<u8, Error> {
+/// The samples of one component converted to 8 bits by `f`: a table of `f` for the depths of at
+/// most 8 bits, so that a pixel costs a lookup.
+struct SampleLut<F> {
+    bpc: usize,
+    lut: [u8; 256],
+    f: F,
+}
+
+impl<F: Fn(u16) -> u8> SampleLut<F> {
+    /// `bpc` is 1, 2, 4, 8 or 16.
+    fn new(bpc: usize, f: F) -> Self {
+        let mut lut = [0; 256];
+        for (v, o) in lut.iter_mut().enumerate().take(1 << bpc.min(8)) {
+            *o = f(v as u16);
+        }
+        SampleLut { bpc, lut, f }
+    }
+
+    /// Sample number `sample` of the row that `row` starts with, converted.
+    #[inline]
+    fn get(&self, row: &[u8], sample: usize) -> Result<u8, Error> {
+        let v = match self.bpc {
+            8 => *row.get(sample).ok_or_else(out_of_range)?,
+            16 => return Ok((self.f)(packed_image_sample(row, 0, sample, 16)?)),
+            bpc => {
+                let bit = sample * bpc;
+                let b = *row.get(bit / 8).ok_or_else(out_of_range)?;
+                (b >> (8 - bpc - bit % 8)) & (0xff >> (8 - bpc))
+            }
+        };
+        Ok(self.lut[usize::from(v)])
+    }
+}
+
+/// `decodedImageSample`: the samples of `component` through the image's `Decode` array.
+fn decode_lut(im: &PdfImage<'_>, component: usize) -> Result<SampleLut<impl Fn(u16) -> u8>, Error> {
     let bpc = to_us(im.bpc)?;
-    let v = packed_image_sample(im.content, row_offset, sample, bpc)?;
     let r = im
         .decode
         .get(component)
         .copied()
         .unwrap_or(ColRange { min: 0.0, max: 1.0 });
-    let f = r.min + f64::from(v) * (r.max - r.min) / f64::from(max_val_for_bits(bpc));
-    if f <= 0.0 {
-        return Ok(0);
-    }
-    if f >= 1.0 {
-        return Ok(255);
-    }
-    Ok(go_u8(f * 255.0))
+    Ok(SampleLut::new(bpc, move |v| {
+        let f = r.min + f64::from(v) * (r.max - r.min) / f64::from(max_val_for_bits(bpc));
+        if f <= 0.0 {
+            0
+        } else if f >= 1.0 {
+            255
+        } else {
+            go_u8(f * 255.0)
+        }
+    }))
 }
 
-/// `cmykSample`: the sample as 8 bits.
-fn cmyk_sample(im: &PdfImage<'_>, row_offset: usize, sample: usize) -> Result<u8, Error> {
+/// `cmykSample`: the samples as 8 bits.
+fn cmyk_lut(im: &PdfImage<'_>) -> Result<SampleLut<impl Fn(u16) -> u8>, Error> {
     let bpc = to_us(im.bpc)?;
-    let v = packed_image_sample(im.content, row_offset, sample, bpc)?;
-    Ok(match bpc {
+    Ok(SampleLut::new(bpc, move |v| match bpc {
         8 => v as u8,
         16 => (v >> 8) as u8,
         _ => (u32::from(v) * 255 / max_val_for_bits(bpc).max(1)) as u8,
-    })
+    }))
+}
+
+/// The packed row `y` and what follows it.
+fn row_at<'a>(im: &PdfImage<'a>, y: usize, row_bytes: usize) -> Result<&'a [u8], Error> {
+    im.content.get(y * row_bytes..).ok_or_else(out_of_range)
 }
 
 /// `color.CMYKToRGB`.
@@ -486,22 +520,23 @@ fn render_device_cmyk_to_tiff(env: Env<'_>, im: &PdfImage<'_>) -> Result<Rendere
     // Preserve the CMYK colour model for print applications; with a soft mask the image is
     // NRGBA. TODO support decode.
     let (mut pix, _held) = new_pix(env, w, h, 4)?;
+    let lut = cmyk_lut(im)?;
     for y in 0..h {
         check(env.cancel)?;
-        let row_offset = y * row_bytes;
-        for x in 0..w {
+        let row = row_at(im, y, row_bytes)?;
+        for (x, out) in pix[y * w * 4..][..w * 4].chunks_exact_mut(4).enumerate() {
             let sample = x * comp;
-            let c = cmyk_sample(im, row_offset, sample)?;
-            let m = cmyk_sample(im, row_offset, sample + 1)?;
-            let yy = cmyk_sample(im, row_offset, sample + 2)?;
-            let k = cmyk_sample(im, row_offset, sample + 3)?;
+            let c = lut.get(row, sample)?;
+            let m = lut.get(row, sample + 1)?;
+            let yy = lut.get(row, sample + 2)?;
+            let k = lut.get(row, sample + 3)?;
             let px = if masked {
                 let (r, g, b) = cmyk_to_rgb(c, m, yy, k);
                 [r, g, b, alpha_at(im, y * w + x)?]
             } else {
                 [c, m, yy, k]
             };
-            put_pixel(&mut pix, y * w + x, px);
+            out.copy_from_slice(&px);
         }
     }
 
@@ -516,13 +551,13 @@ fn render_device_gray_to_png(env: Env<'_>, im: &PdfImage<'_>) -> Result<Rendered
     dims(im)?;
 
     let (mut pix, _held) = new_pix(env, w, h, 4)?;
+    let gray = decode_lut(im, 0)?;
     for y in 0..h {
         check(env.cancel)?;
-        let row_offset = y * row_bytes;
-        for x in 0..w {
-            let v = decoded_image_sample(im, row_offset, x, 0)?;
-            let alpha = alpha_at(im, y * w + x)?;
-            put_pixel(&mut pix, y * w + x, [v, v, v, alpha]);
+        let row = row_at(im, y, row_bytes)?;
+        for (x, px) in pix[y * w * 4..][..w * 4].chunks_exact_mut(4).enumerate() {
+            let v = gray.get(row, x)?;
+            px.copy_from_slice(&[v, v, v, alpha_at(im, y * w + x)?]);
         }
     }
     Ok((
@@ -538,19 +573,19 @@ fn render_rgb_to_png(env: Env<'_>, im: &PdfImage<'_>, context: &str) -> Result<R
     dims(im)?;
 
     let (mut pix, _held) = new_pix(env, w, h, 4)?;
+    let [r, g, b] = [decode_lut(im, 0)?, decode_lut(im, 1)?, decode_lut(im, 2)?];
     for y in 0..h {
         check(env.cancel)?;
-        let row_offset = y * row_bytes;
-        for x in 0..w {
+        let row = row_at(im, y, row_bytes)?;
+        for (x, px) in pix[y * w * 4..][..w * 4].chunks_exact_mut(4).enumerate() {
             let sample = x * 3;
             let alpha = alpha_at(im, y * w + x)?;
-            let px = [
-                decoded_image_sample(im, row_offset, sample, 0)?,
-                decoded_image_sample(im, row_offset, sample + 1, 1)?,
-                decoded_image_sample(im, row_offset, sample + 2, 2)?,
+            px.copy_from_slice(&[
+                r.get(row, sample)?,
+                g.get(row, sample + 1)?,
+                b.get(row, sample + 2)?,
                 alpha,
-            ];
-            put_pixel(&mut pix, y * w + x, px);
+            ]);
         }
     }
     Ok((
@@ -1671,6 +1706,23 @@ mod tests {
         assert!(e.to_string().contains("image obj#7 Decode[1]"), "{e}");
         let e = decode_arr(&mut x, Some(&int(1)), 7).unwrap_err();
         assert!(e.to_string().contains("image obj#7 Decode"), "{e}");
+    }
+
+    #[test]
+    fn sample_lut_reads_every_depth_as_packed_image_sample() {
+        let row: Vec<u8> = (0..=255u8)
+            .map(|i| i.wrapping_mul(77).wrapping_add(13))
+            .collect();
+        let f = |v: u16| (v % 251) as u8;
+        for bpc in [1, 2, 4, 8, 16] {
+            let lut = SampleLut::new(bpc, f);
+            let n = row.len() * 8 / bpc;
+            for i in 0..n {
+                let want = f(packed_image_sample(&row, 0, i, bpc).unwrap());
+                assert_eq!(lut.get(&row, i).unwrap(), want, "bpc {bpc} sample {i}");
+            }
+            assert!(lut.get(&row, n).is_err(), "bpc {bpc}");
+        }
     }
 
     // TestRenderImagePreservesJBIG2Stream.
