@@ -141,6 +141,14 @@ fn pad(data: &[u8], block: usize, len_bytes: usize) -> Vec<u8> {
 }
 
 fn block256(h: &mut [u32; 8], p: &[u8]) {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if super::sha_hw::compress(h, p, &K256) {
+        return;
+    }
+    block256_portable(h, p);
+}
+
+fn block256_portable(h: &mut [u32; 8], p: &[u8]) {
     let mut w = [0u32; 64];
     for chunk in p.chunks_exact(64) {
         for i in 0..16 {
@@ -267,6 +275,22 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         String::from_utf8(crate::object::string::hex_encode(b)).unwrap()
+    }
+
+    /// The CPU's SHA-256 instructions against the portable code, over every length of the last
+    /// block and several blocks. On a CPU without them both sides are the portable code.
+    #[test]
+    fn hardware_matches_portable() {
+        let data: Vec<u8> = (0..5000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        for len in (0..=300).chain([4096, 5000]) {
+            let p = pad(&data[..len], 64, 8);
+            let (mut a, mut b) = (IV256, IV256);
+            block256(&mut a, &p);
+            block256_portable(&mut b, &p);
+            assert_eq!(a, b, "len {len}");
+        }
     }
 
     #[test]

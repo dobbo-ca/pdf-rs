@@ -27,6 +27,9 @@ mod ct;
 mod md5;
 mod rc4;
 mod sha2;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[allow(unsafe_code)]
+mod sha_hw;
 mod validate;
 
 /// `md5.Sum`, public for callers that build a document `/ID` the way Go does.

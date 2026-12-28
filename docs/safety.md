@@ -2,13 +2,16 @@
 
 ## `unsafe`
 
-The crate has `#![deny(unsafe_code)]`, and one module allows it: `src/crypto/aes_hw.rs`, the AES
-kernel (AES-NI on x86_64, the ARMv8 AES extension on aarch64). Its `unsafe` blocks are the calls
-into `#[target_feature]` functions, which are sound because the value they are made on exists only
-after the CPU reported the feature at runtime; a CPU without it runs the portable code. The blocks
-and round keys reach the registers by value, so there is no pointer arithmetic, `transmute` or
-load through a pointer. There is no `unsafe fn`, no FFI and no `-sys` or `cc`/`bindgen`
-dependency. No call spawns a thread ([threading.md](threading.md)). Another kernel follows the same
+The crate has `#![deny(unsafe_code)]`, and two kernel modules allow it:
+
+- `src/crypto/aes_hw.rs`: AES (AES-NI on x86_64, the ARMv8 AES extension on aarch64);
+- `src/crypto/sha_hw.rs`: SHA-256 compression (SHA-NI on x86_64, the ARMv8 SHA-256 extension).
+
+Their `unsafe` blocks are only the calls into `#[target_feature]` functions, which are sound
+because each is made after the CPU reported the features at runtime (for AES, the value the call
+is made on exists only then); a CPU without them runs the portable code. Data reaches the
+registers by value, so there is no pointer arithmetic, `transmute` or load through a pointer.
+There is no `unsafe fn`, no FFI and no `-sys` or `cc`/`bindgen` dependency. No call spawns a thread ([threading.md](threading.md)). Another kernel follows the same
 convention: `#[allow(unsafe_code)]` on that module only, every length validated at its boundary in
 safe code, and a `// SAFETY:` comment on each `unsafe` block naming the invariant and where it is
 checked.
