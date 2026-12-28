@@ -196,29 +196,44 @@ fn try_vec(b: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(v)
 }
 
-/// `strings.Index` for a non-empty needle.
+/// The bytes the searches test at once. A fixed count, so that the compiler vectorises the test.
+const LANES: usize = 32;
+
+/// `strings.Index` for a non-empty needle. Only the blocks that hold the first and the last byte
+/// of the needle the right distance apart are looked at byte by byte.
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    let first = *needle.first()?;
+    let (&first, &last) = (needle.first()?, needle.last()?);
     let n = needle.len();
     if hay.len() < n {
         return None;
     }
-    let last = hay.len() - n;
-    let mut i = 0;
-    while i <= last {
-        let p = hay[i..=last].iter().position(|&b| b == first)?;
-        i += p;
-        if &hay[i..i + n] == needle {
+    // `heads[i]` and `tails[i]` are the first and the last byte of a match at `i`.
+    let (heads, tails) = (&hay[..=hay.len() - n], &hay[n - 1..]);
+    let found = |i: usize| heads[i] == first && hay[i..i + n] == *needle;
+    let mut at = 0;
+    let blocks = heads.as_chunks::<LANES>().0.iter();
+    for (h, t) in blocks.zip(tails.as_chunks::<LANES>().0) {
+        if (0..LANES).fold(false, |m, k| m | ((h[k] == first) & (t[k] == last)))
+            && let Some(i) = (at..at + LANES).find(|&i| found(i))
+        {
             return Some(i);
         }
-        i += 1;
+        at += LANES;
     }
-    None
+    (at..heads.len()).find(|&i| found(i))
 }
 
 /// `strings.IndexByte`, -1 when there is none.
 fn index_byte(s: &[u8], c: u8) -> i64 {
-    s.iter().position(|&b| b == c).map_or(-1, to_i64)
+    let mut at = 0;
+    for block in s.as_chunks::<LANES>().0 {
+        if block.iter().fold(false, |m, &b| m | (b == c)) {
+            break;
+        }
+        at += LANES;
+    }
+    let found = s[at..].iter().position(|&b| b == c);
+    found.map_or(-1, |i| to_i64(at + i))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2894,6 +2909,35 @@ mod tests {
     fn detect(s: &[u8]) -> (i64, i64) {
         let cancel = AtomicBool::new(false);
         detect_keywords(&cancel, s).unwrap()
+    }
+
+    /// The block searches against the byte-by-byte ones, over lengths and positions that cross
+    /// the block boundaries.
+    #[test]
+    fn searches_match_the_naive_ones() {
+        for len in 0..=3 * LANES + 3 {
+            for at in 0..len {
+                for needle in [&b"x"[..], b"bj", b"stream", b"endobj"] {
+                    // A needle at `at` (cut off at the end), after a decoy of its first and
+                    // last byte.
+                    let mut hay = vec![b'.'; len];
+                    for (d, &s) in hay[at..].iter_mut().zip(needle) {
+                        *d = s;
+                    }
+                    if at >= needle.len() {
+                        hay[0] = needle[0];
+                        hay[needle.len() - 1] = needle[needle.len() - 1];
+                    }
+                    let want = hay.windows(needle.len()).position(|w| w == needle);
+                    assert_eq!(find(&hay, needle), want, "len {len} at {at} {needle:?}");
+                    let c = needle[0];
+                    let want = hay.iter().position(|&b| b == c).map_or(-1, to_i64);
+                    assert_eq!(index_byte(&hay, c), want, "len {len} at {at} {c}");
+                }
+            }
+        }
+        assert_eq!(index_byte(b"abc", b'z'), -1);
+        assert_eq!(find(b"abc", b""), None);
     }
 
     /// Go: TestDetectKeywords.
