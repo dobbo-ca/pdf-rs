@@ -1079,7 +1079,11 @@ impl Optimizer<'_> {
             return Ok(None);
         }
 
-        let length = |op: &Optimizer<'_>, nr: i64| op.table_stream(nr).map(|sd| sd.stream_length);
+        // Read in place: a copy of every cached stream dict per form cost a validate 7%.
+        let length = |op: &Optimizer<'_>, nr: i64| match &op.x.table.get(&nr)?.object {
+            Some(EntryObject::Obj(Object::Stream(sd))) => Some(sd.stream_length),
+            _ => None,
+        };
         let Some(this_length) = length(&*self, obj_nr) else {
             return Ok(None);
         };
@@ -1104,18 +1108,19 @@ impl Optimizer<'_> {
             return Ok(None);
         }
 
+        // This form is copied once, not once for each cached form.
+        let Some(a) = self.table_stream(obj_nr) else {
+            return Ok(None);
+        };
+        let a = Object::Stream(Box::new(a));
         for nr in cached {
-            let (Some(a), Some(b)) = (self.table_stream(obj_nr), self.table_stream(nr)) else {
+            let Some(b) = self.table_stream(nr) else {
                 continue;
             };
-            let same = equal_objects(
-                self.x,
-                &Object::Stream(Box::new(a)),
-                &Object::Stream(Box::new(b)),
-                &[],
-                self.cancel,
-            )
-            .map_err(|e| e.context(format!("compare form XObject obj#{obj_nr} with obj#{nr}")))?;
+            let same = equal_objects(self.x, &a, &Object::Stream(Box::new(b)), &[], self.cancel)
+                .map_err(|e| {
+                    e.context(format!("compare form XObject obj#{obj_nr} with obj#{nr}"))
+                })?;
             if same {
                 let kept = self.kept_ref(nr);
                 self.x.increment_ref_count(kept);
