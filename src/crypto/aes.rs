@@ -4,8 +4,11 @@
 
 //! AES-128, AES-192 and AES-256 and CBC mode, ported from Go's crypto/internal/fips140/aes
 //! (`aes_generic.go`: `expandKeyGeneric`, `encryptBlockGeneric`, `decryptBlockGeneric`) and
-//! crypto/cipher (`cbc.go`). The tables are in [`super::aes_tables`].
+//! crypto/cipher (`cbc.go`). The tables are in [`super::aes_tables`]. On a CPU with AES
+//! instructions the blocks go through [`super::aes_hw`] instead.
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+use super::aes_hw::Hw;
 use super::aes_tables::{SBOX0, SBOX1, TD0, TD1, TD2, TD3, TE0, TE1, TE2, TE3};
 use crate::error::Error;
 
@@ -22,6 +25,8 @@ pub struct Aes {
     enc: [u32; 60],
     dec: [u32; 60],
     rounds: usize,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    hw: Option<Hw>,
 }
 
 fn subw(w: u32) -> u32 {
@@ -79,12 +84,25 @@ impl Aes {
                 dec[i + j] = x;
             }
         }
-        Ok(Aes { enc, dec, rounds })
+        Ok(Aes {
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            hw: Hw::new(&enc, &dec, rounds),
+            enc,
+            dec,
+            rounds,
+        })
     }
 
     /// `Encrypt`: one block, the first 16 bytes of `b`, in place. `b` must have at least 16
     /// bytes.
     pub fn encrypt_block(&self, b: &mut [u8]) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(hw) = &self.hw {
+            let mut block = [0; BLOCK_SIZE];
+            block.copy_from_slice(&b[..BLOCK_SIZE]);
+            b[..BLOCK_SIZE].copy_from_slice(&hw.encrypt_block(block));
+            return;
+        }
         let xk = &self.enc;
         let mut s0 = be(&b[0..4]) ^ xk[0];
         let mut s1 = be(&b[4..8]) ^ xk[1];
@@ -129,6 +147,13 @@ impl Aes {
     /// `Decrypt`: one block, the first 16 bytes of `b`, in place. `b` must have at least 16
     /// bytes.
     pub fn decrypt_block(&self, b: &mut [u8]) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(hw) = &self.hw {
+            let mut block = [0; BLOCK_SIZE];
+            block.copy_from_slice(&b[..BLOCK_SIZE]);
+            b[..BLOCK_SIZE].copy_from_slice(&hw.decrypt_block(block));
+            return;
+        }
         let xk = &self.dec;
         let mut s0 = be(&b[0..4]) ^ xk[0];
         let mut s1 = be(&b[4..8]) ^ xk[1];
@@ -173,6 +198,11 @@ impl Aes {
     /// `cipher.NewCBCEncrypter(..).CryptBlocks` in place. `data.len()` must be a multiple of
     /// the block size; a trailing partial block is left as it is.
     pub fn cbc_encrypt(&self, iv: &[u8; BLOCK_SIZE], data: &mut [u8]) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(hw) = &self.hw {
+            hw.cbc_encrypt(iv, data);
+            return;
+        }
         let mut prev = *iv;
         for blk in data.chunks_exact_mut(BLOCK_SIZE) {
             for (x, p) in blk.iter_mut().zip(prev) {
@@ -186,6 +216,11 @@ impl Aes {
     /// `cipher.NewCBCDecrypter(..).CryptBlocks` in place. Same length rule as
     /// [`Aes::cbc_encrypt`].
     pub fn cbc_decrypt(&self, iv: &[u8; BLOCK_SIZE], data: &mut [u8]) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(hw) = &self.hw {
+            hw.cbc_decrypt(iv, data);
+            return;
+        }
         let mut prev = *iv;
         for blk in data.chunks_exact_mut(BLOCK_SIZE) {
             let mut ct = [0u8; BLOCK_SIZE];
@@ -259,6 +294,47 @@ mod tests {
             assert_eq!(b, unhex(ct));
             c.cbc_decrypt(&iv, &mut b);
             assert_eq!(b, pt);
+        }
+    }
+
+    /// The CPU's AES instructions against the portable code: every key size, single blocks, and
+    /// CBC over lengths around the blocks done at once, with a partial block at the end. On a
+    /// CPU without them both sides are the portable code.
+    #[test]
+    fn hardware_matches_portable() {
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for key_len in [16, 24, 32] {
+            for len in (0..=20 * BLOCK_SIZE)
+                .step_by(BLOCK_SIZE)
+                .chain([1, 15, 17, 143])
+            {
+                let key: Vec<u8> = (0..key_len).map(|_| next()).collect();
+                let iv: [u8; 16] = std::array::from_fn(|_| next());
+                let data: Vec<u8> = (0..len.max(BLOCK_SIZE)).map(|_| next()).collect();
+                let hw = Aes::new(&key).unwrap();
+                let mut portable = Aes::new(&key).unwrap();
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                {
+                    portable.hw = None;
+                }
+                let ops: [fn(&Aes, &[u8; 16], &mut [u8]); 4] = [
+                    |a, _, d| a.encrypt_block(d),
+                    |a, _, d| a.decrypt_block(d),
+                    Aes::cbc_encrypt,
+                    Aes::cbc_decrypt,
+                ];
+                for (i, op) in ops.iter().enumerate() {
+                    let n = if i < 2 { data.len() } else { len };
+                    let (mut a, mut b) = (data[..n].to_vec(), data[..n].to_vec());
+                    op(&hw, &iv, &mut a);
+                    op(&portable, &iv, &mut b);
+                    assert_eq!(a, b, "key {key_len} len {len} op {i}");
+                }
+            }
         }
     }
 

@@ -1,13 +1,17 @@
 # Safety
 
-## No `unsafe`
+## `unsafe`
 
-The crate has `#![forbid(unsafe_code)]` and no SIMD kernel, so there is no `unsafe` block, no
-`unsafe fn`, no FFI and no `-sys` or `cc`/`bindgen` dependency to inventory. No call spawns a thread
-([threading.md](threading.md)). If a benchmark ever demands a kernel,
-the convention applies: switch the root to `#![deny(unsafe_code)]`, put `#[allow(unsafe_code)]` on
-that module only, validate every length at its boundary in safe code, and give each `unsafe`
-block a `// SAFETY:` comment naming the invariant and where it is checked.
+The crate has `#![deny(unsafe_code)]`, and one module allows it: `src/crypto/aes_hw.rs`, the AES
+kernel (AES-NI on x86_64, the ARMv8 AES extension on aarch64). Its `unsafe` blocks are the calls
+into `#[target_feature]` functions, which are sound because the value they are made on exists only
+after the CPU reported the feature at runtime; a CPU without it runs the portable code. The blocks
+and round keys reach the registers by value, so there is no pointer arithmetic, `transmute` or
+load through a pointer. There is no `unsafe fn`, no FFI and no `-sys` or `cc`/`bindgen`
+dependency. No call spawns a thread ([threading.md](threading.md)). Another kernel follows the same
+convention: `#[allow(unsafe_code)]` on that module only, every length validated at its boundary in
+safe code, and a `// SAFETY:` comment on each `unsafe` block naming the invariant and where it is
+checked.
 
 The only non-Rust code in the repository is the `libfuzzer-sys` dependency of the separate fuzz
 crate (`tests/fuzz`), which the conventions allow, and the Go oracle under `tests/parity`, which

@@ -18,6 +18,9 @@
 //! `PermissionsList`, the permission mask table and `hasNeededPermissions`.
 
 mod aes;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[allow(unsafe_code)]
+mod aes_hw;
 mod aes_tables;
 mod auth;
 mod ct;
