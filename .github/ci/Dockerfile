@@ -132,16 +132,20 @@ COPY --from=parity /report /
 # of the crates (the NEON code of deflate-rs and jpeg-rs, then DEFLATE_SIMD=scalar
 # JPEG_SIMD=scalar, read by those crates, not by pdf-rs; Go has no SIMD); the output must equal
 # Go's. Settles the amd64/arm64 shift mask question of docs/design.md.
-FROM src AS parity-arm64
+# The oracle example is its own stage, so BuildKit builds it while go-sub runs. The two tiers then
+# run side by side; each diff status is kept, so both are reported.
+FROM src AS arm64-oracle
 RUN --mount=type=cache,id=pdf-target,target=/src/target \
-    --mount=type=bind,from=go-sub,source=/sub,target=/sub,rw \
+    find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --release --example oracle \
+    && cp target/release/examples/oracle /usr/local/bin/oracle-rs
+
+FROM arm64-oracle AS parity-arm64
+RUN --mount=type=bind,from=go-sub,source=/sub,target=/sub,rw \
     --mount=type=bind,from=go-sub,source=/go-sub,target=/go-sub,rw \
     echo "$(ls /sub | wc -l) inputs, $(ls /go-sub | wc -l) outputs" \
     && [ "$(ls /go-sub | wc -l)" -ge "$(( $(ls /sub | wc -l) * 2 ))" ] \
-    && find src examples tests -name "*.rs" -exec touch {} + && cargo run --locked --release --example oracle -- -threads 1 /sub /arm-out \
-    && { sh tests/parity/diff.sh /go-sub /arm-out; s=$?; rm -rf /arm-out; [ $s -eq 0 ] || exit $s; } \
-    && DEFLATE_SIMD=scalar JPEG_SIMD=scalar target/release/examples/oracle /sub /arm-out-scalar \
-    && { sh tests/parity/diff.sh /go-sub /arm-out-scalar; s=$?; rm -rf /arm-out-scalar; exit $s; }
+    && { oracle-rs -threads 1 /sub /arm-out & a=$!; DEFLATE_SIMD=scalar JPEG_SIMD=scalar oracle-rs /sub /arm-out-scalar & b=$!; wait $a && wait $b; } \
+    && { sh tests/parity/diff.sh /go-sub /arm-out; s=$?; sh tests/parity/diff.sh /go-sub /arm-out-scalar; t=$?; rm -rf /arm-out /arm-out-scalar; [ $s -eq 0 ] && [ $t -eq 0 ]; }
 
 
 # The seeds of the document targets: the small test PDFs (under 300 KB) and a sample of the
