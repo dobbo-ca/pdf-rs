@@ -479,7 +479,12 @@ pub fn load_encoded_stream_content(
     let (raw, read) = if l1 > 0 {
         read_stream_content(&mut rd, &mem, l1, available, max_stream_bytes).map(|raw| (raw, 0))
     } else {
-        read_stream_content_blindly(&mut rd, &mem, max_stream_bytes)
+        let start = rd.pos();
+        read_stream_content_blindly(&mut rd, &mem, max_stream_bytes).or_else(|e| {
+            // A repair skips this object and can read the same bytes again for the next one.
+            charge_object_read(rcx, to_i64(rd.pos() - start))?;
+            Err(e)
+        })
     }
     .map_err(|e| e.context("read stream content"))?;
     let raw_len = to_i64(raw.len());

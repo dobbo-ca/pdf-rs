@@ -73,6 +73,9 @@ to match yet.
 - A stream read without a length charges the object read budget for every byte up to `endstream`.
   Go charges the data without the end of line bytes at its end, so a stream of newlines costs
   nothing each time it is read. `max_stream_total_bytes` counts as Go does.
+  A read that finds no `endstream` is charged too; Go charges nothing and reads the rest of the
+  input again for each such stream it repairs. A damaged file with many of them ends in
+  `object read budget exceeded` here.
 - The repair of a cross-reference table ends at the first `object read budget exceeded`. Go skips
   that object and scans on, and the read fails with the same error later.
 - `Error::Alloc`, `Error::OutOfMemory` and `Error::Cancelled` never start a repair: it cannot find

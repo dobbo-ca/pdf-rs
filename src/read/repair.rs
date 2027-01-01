@@ -1330,16 +1330,19 @@ mod tests {
         assert_eq!(read_xref_table(&mut rcx, &mut ctx), Err(Error::Cancelled));
     }
 
-    // `1 0 obj x` lines without an `endobj`: each object is read to the end of the input.
+    // Each object is read to the end of the input: `1 0 obj x` lines have no `endobj`, and the
+    // streams no `endstream`.
     #[test]
     fn a_spent_object_read_budget_ends_the_repair() {
-        let mut pdf = b"%PDF-1.7\n".to_vec();
-        pdf.extend(b"1 0 obj x\n".repeat(100));
-        let mut ctx = ctx_for(&pdf, Limits::default());
-        let cancel = AtomicBool::new(false);
-        let mut rcx = ReadCx::new(&pdf, &cancel, 2 * pdf.len() as i64);
-        let was = Error::Corrupt("x".into());
-        let err = bypass_xref_section(&mut rcx, &mut ctx, 0, &was, 1).unwrap_err();
-        assert!(err.is(Sentinel::ObjectReadBudget), "{err}");
+        for object in ["1 0 obj x\n", "1 0 obj\n<<>>stream\nx\nendobj\n"] {
+            let mut pdf = b"%PDF-1.7\n".to_vec();
+            pdf.extend(object.repeat(100).into_bytes());
+            let mut ctx = ctx_for(&pdf, Limits::default());
+            let cancel = AtomicBool::new(false);
+            let mut rcx = ReadCx::new(&pdf, &cancel, 2 * pdf.len() as i64);
+            let was = Error::Corrupt("x".into());
+            let err = bypass_xref_section(&mut rcx, &mut ctx, 0, &was, 1).unwrap_err();
+            assert!(err.is(Sentinel::ObjectReadBudget), "{object}: {err}");
+        }
     }
 }
