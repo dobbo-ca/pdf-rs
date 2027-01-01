@@ -62,6 +62,9 @@ to match yet.
 - `max_recursion_depth` above 256 (`config::MAX_RECURSION_DEPTH_CEILING`, the parser's `MAX_NESTING`) acts as 256,
   because the native recursions (page tree, outlines, number trees, forms, optimize, write) share a fixed stack
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
+- The walk that marks the objects of a duplicate font or image counts a direct dictionary or array as a level of
+  `max_recursion_depth`, as the comparison of two objects does. Go counts only the references, so a graph of deeply
+  nested direct objects is `Sentinel::MaxRecursionDepth` here.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 

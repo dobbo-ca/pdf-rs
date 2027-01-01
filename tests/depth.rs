@@ -27,6 +27,11 @@ fn chain_pdf(levels: usize) -> Vec<u8> {
         .into_bytes(),
     );
 
+    pdf(&objects)
+}
+
+/// A PDF file of the objects `objects`, numbered from 1; the first is the catalog.
+fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut f = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -88,5 +93,34 @@ fn page_tree_walks_at_the_ceiling() {
     match run(chain_pdf(300)) {
         Err(e) => assert!(e.is(Sentinel::MaxRecursionDepth), "{e}"),
         Ok(()) => panic!("a page tree over the ceiling was accepted"),
+    }
+}
+
+/// The marking of the objects of a duplicate font counts the direct nesting of each object, not
+/// only the references: 200 objects of 200 nested dictionaries each are no 40,000 native levels.
+#[test]
+fn duplicate_font_graph_of_nested_direct_objects() {
+    const CHAIN: usize = 200;
+    const NESTING: usize = 200;
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] \
+           /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>"
+            .to_vec(),
+    ];
+    let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /X 6 0 R >>";
+    objects.extend([font.to_vec(), font.to_vec()]);
+    for i in 0..CHAIN {
+        let leaf = if i + 1 < CHAIN {
+            format!("{} 0 R", i + 7)
+        } else {
+            "0".to_string()
+        };
+        let (open, close) = ("<</a ".repeat(NESTING), ">>".repeat(NESTING));
+        objects.push(format!("{open}{leaf}{close}").into_bytes());
+    }
+    if let Err(e) = run(pdf(&objects)) {
+        assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
     }
 }

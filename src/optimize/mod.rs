@@ -1757,7 +1757,7 @@ impl Optimizer<'_> {
                 objects: &mut self.o.duplicate_font_objs,
                 cancel: self.cancel,
             }
-            .traverse(&Object::Dict(font_dict), 0)
+            .walk(&Object::Dict(font_dict), 0)
             .map_err(|e| e.context(format!("duplicate font obj#{i}: traverse object graph")))?;
         }
 
@@ -1783,7 +1783,7 @@ impl Optimizer<'_> {
                 objects: &mut self.o.duplicate_image_objs,
                 cancel: self.cancel,
             }
-            .traverse(&Object::Stream(Box::new(image_dict)), 0)
+            .walk(&Object::Stream(Box::new(image_dict)), 0)
             .map_err(|e| e.context(format!("duplicate image obj#{i}: traverse object graph")))?;
         }
         Ok(())
@@ -1895,7 +1895,13 @@ impl DuplicateTraversal<'_> {
         check(self.cancel)?;
         match value {
             Object::Ref(r) => self.traverse_indirect(*r, depth),
-            Object::Dict(_) | Object::Stream(_) | Object::Array(_) => self.walk(value, depth),
+            Object::Dict(_) | Object::Stream(_) | Object::Array(_) => {
+                // Direct nesting is native recursion too.
+                let depth = depth.saturating_add(1);
+                self.x
+                    .check_recursion_depth("duplicate object graph", depth)?;
+                self.walk(value, depth)
+            }
             _ => Ok(()),
         }
     }
