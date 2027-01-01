@@ -3,12 +3,14 @@
 //! Relaxed validation only: the spec violations that Go collects for its notices (the version of
 //! `Trapped`, a missing `ModDate` beside a `PieceInfo`) have no effect and are not collected.
 
+use super::check_cancel;
 use super::metadata::add_keywords;
 use super::object::validate_date_object;
 use crate::error::{Error, Sentinel};
 use crate::model::deref::text;
 use crate::model::{Version, XRefTable};
 use crate::object::Object;
+use std::sync::atomic::AtomicBool;
 
 /// `DocumentProperty`: whether a property name may be modified (`Keywords`, `Producer`,
 /// `CreationDate`, `ModDate` and `Trapped` are managed by the writer).
@@ -174,7 +176,11 @@ fn validate_doc_info_dict_entry(x: &mut XRefTable, k: &[u8], v: &Object) -> Resu
 
 /// `validateDocumentInfoDict`: the entries in key order. A null info object clears the
 /// reference; an invalid UTF-16BE string is ignored (#264).
-pub(crate) fn validate_document_info_dict(x: &mut XRefTable, obj: &Object) -> Result<(), Error> {
+pub(crate) fn validate_document_info_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    obj: &Object,
+) -> Result<(), Error> {
     let d = x
         .dereference_dict(obj)
         .map_err(|e| e.context("document info: dereference dict"))?
@@ -184,6 +190,7 @@ pub(crate) fn validate_document_info_dict(x: &mut XRefTable, obj: &Object) -> Re
         return Ok(());
     };
     for (k, v) in d.iter() {
+        check_cancel(cancel)?;
         match validate_doc_info_dict_entry(x, k, v) {
             Err(e) if is_invalid_utf16be(&e) => {}
             Err(e) => return Err(e),
@@ -198,11 +205,11 @@ pub(crate) fn validate_document_info_dict(x: &mut XRefTable, obj: &Object) -> Re
 ///
 /// # Errors
 /// The errors of the info dictionary's entries, and those of the catalog lookup.
-pub fn validate_document_info_object(x: &mut XRefTable) -> Result<(), Error> {
+pub fn validate_document_info_object(x: &mut XRefTable, cancel: &AtomicBool) -> Result<(), Error> {
     let Some(info) = x.info else {
         return Ok(());
     };
-    if let Err(e) = validate_document_info_dict(x, &Object::Ref(info)) {
+    if let Err(e) = validate_document_info_dict(x, cancel, &Object::Ref(info)) {
         if !e.is(Sentinel::ExpectedDict) {
             return Err(e);
         }
@@ -273,7 +280,7 @@ mod tests {
         want_creation_date: &str,
     ) {
         let mut x = info_xref_table(object.clone());
-        let r = validate_document_info_object(&mut x);
+        let r = validate_document_info_object(&mut x, &AtomicBool::new(false));
         assert_eq!(r.is_err(), want_err, "{r:?}");
         assert_eq!(x.info, want_info.then(info_ref));
         assert_eq!(x.producer, want_producer);
@@ -343,7 +350,7 @@ mod tests {
     fn info_reference_repairs_relaxed() {
         for (object, want_info) in [(Object::Null, false), (Object::Integer(7), false)] {
             let mut x = info_xref_table(object.clone());
-            let r = validate_document_info_object(&mut x);
+            let r = validate_document_info_object(&mut x, &AtomicBool::new(false));
             assert!(r.is_ok(), "{r:?}");
             assert_eq!(x.info, want_info.then(info_ref));
             assert!(same(&table_object(&x, 1), &object));
@@ -356,7 +363,7 @@ mod tests {
         let d = Object::Dict(dict(&[("Producer", string("producer"))]));
         let mut x = info_xref_table(d.clone());
         x.root_dict = Some(dict(&[("PieceInfo", Object::Dict(Dict::default()))]));
-        assert!(validate_document_info_object(&mut x).is_ok());
+        assert!(validate_document_info_object(&mut x, &AtomicBool::new(false)).is_ok());
         assert_eq!(x.info, Some(info_ref()));
         assert!(same(&table_object(&x, 1), &d));
     }
@@ -370,7 +377,7 @@ mod tests {
             ("AAPL:Keywords", Object::Null),
         ]));
         let mut x = info_xref_table(d);
-        assert!(validate_document_info_object(&mut x).is_ok());
+        assert!(validate_document_info_object(&mut x, &AtomicBool::new(false)).is_ok());
         assert_eq!(x.title, "T");
         assert_eq!(x.keywords, "a, b;c;d");
         let k: Vec<&str> = x.keyword_list.iter().map(String::as_str).collect();
@@ -454,7 +461,7 @@ mod tests {
                 super::super::metadata_modified_after_info_dict(&mut v, &mut root).expect("order");
             assert_eq!(authoritative, want_authoritative);
             if authoritative {
-                assert!(validate_document_info_object(v.x).is_ok());
+                assert!(validate_document_info_object(v.x, v.cancel).is_ok());
                 assert!(
                     super::super::metadata::validate_root_metadata(
                         &mut v,
@@ -474,7 +481,7 @@ mod tests {
                     )
                     .is_ok()
                 );
-                assert!(validate_document_info_object(v.x).is_ok());
+                assert!(validate_document_info_object(v.x, v.cancel).is_ok());
             }
             assert_eq!(v.x.producer, want_producer);
             assert_eq!(v.x.info, Some(info_ref()));

@@ -37,8 +37,8 @@ use super::object::{
     validate_unit_interval_array_entry,
 };
 use super::{
-    Validator, action, destination, file_spec, form, name_tree, optional_content, page, three_d,
-    trapnet, xobject,
+    Validator, action, check_cancel, destination, file_spec, form, name_tree, optional_content,
+    page, three_d, trapnet, xobject,
 };
 use crate::annotation::{self as renderer, PgAnnots};
 use crate::error::{Error, Sentinel};
@@ -48,6 +48,7 @@ use crate::object::array::remove_nulls;
 use crate::object::text::hex_literal_to_string;
 use crate::object::{Array, Dict, Object, Ref, dict_copy_bytes};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 /// What one entry of a page's annotation array keeps: its slot in the cleaned array and in
 /// `ind_refs`, and its record in the map, each `Vec` up to twice its count.
@@ -631,6 +632,7 @@ fn validate_annotation_dict_free_text(
 
 fn validate_entry_measure(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     required: bool,
@@ -638,7 +640,7 @@ fn validate_entry_measure(
 ) -> Result<(), Error> {
     let d1 = validate_dict_entry(x, d, dict_name, "Measure", required, since, None)?;
     if let Some(d1) = d1 {
-        page::validate_measure_dict(x, &d1, since)?;
+        page::validate_measure_dict(x, cancel, &d1, since)?;
     }
     Ok(())
 }
@@ -698,6 +700,7 @@ fn validate_annotation_dict_line_part1(
 
 fn validate_annotation_dict_line_part2(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
@@ -727,7 +730,7 @@ fn validate_annotation_dict_line_part2(
     )?;
 
     // Measure, optional, measure dict, since V1.7
-    validate_entry_measure(x, d, dict_name, OPTIONAL, Version::V17)?;
+    validate_entry_measure(x, cancel, d, dict_name, OPTIONAL, Version::V17)?;
 
     // CO, optional, number array, since V1.7 (1.5 if relaxed), len=2
     validate_number_array_entry(
@@ -745,12 +748,13 @@ fn validate_annotation_dict_line_part2(
 
 fn validate_annotation_dict_line(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
     // see 12.5.6.7
     validate_annotation_dict_line_part1(x, d, dict_name)?;
-    validate_annotation_dict_line_part2(x, d, dict_name)
+    validate_annotation_dict_line_part2(x, cancel, d, dict_name)
 }
 
 fn validate_annotation_dict_circle_or_square(
@@ -900,12 +904,23 @@ fn validate_annotation_dict_caret(
     Ok(())
 }
 
-fn validate_annotation_dict_ink(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
+fn validate_annotation_dict_ink(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
     // see 12.5.6.13
 
     // InkList, required (optional if relaxed), array of stroked path arrays
     let a = validate_array_array_entry(x, d, dict_name, "InkList", OPTIONAL, Version::V10, None)?;
+    let mut seen = BTreeSet::new();
     for (i, o) in a.unwrap_or_default().iter().enumerate() {
+        check_cancel(cancel)?;
+        // One array can name the same path many times.
+        if matches!(o, Object::Ref(r) if !seen.insert(r.num)) {
+            continue;
+        }
         validate_number_array(x, o).map_err(|e| e.context(format!("{dict_name}.InkList[{i}]")))?;
     }
 
@@ -935,13 +950,14 @@ fn validate_annotation_dict_popup(
 
 fn validate_annotation_dict_file_attachment(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
     // see 12.5.6.15
 
     // FS, required, file specification
-    file_spec::validate_file_spec_entry(x, d, dict_name, "FS", REQUIRED, Version::V10)?;
+    file_spec::validate_file_spec_entry(x, cancel, d, dict_name, "FS", REQUIRED, Version::V10)?;
 
     // Name, optional, name
     validate_name_or_string_entry(x, d, dict_name, "Name", OPTIONAL, Version::V10)
@@ -949,13 +965,14 @@ fn validate_annotation_dict_file_attachment(
 
 fn validate_annotation_dict_sound(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
     // see 12.5.6.16
 
     // Sound, required, stream dict
-    action::validate_sound_dict_entry(x, d, dict_name, "Sound", REQUIRED, Version::V10)?;
+    action::validate_sound_dict_entry(x, cancel, d, dict_name, "Sound", REQUIRED, Version::V10)?;
 
     // Name, optional, name
     validate_name_entry(x, d, dict_name, "Name", OPTIONAL, Version::V10, None)?;
@@ -1017,7 +1034,7 @@ fn validate_movie_dict(v: &mut Validator<'_>, d: &Dict) -> Result<(), Error> {
     let dict_name = "movieDict";
 
     // F, required, file specification
-    file_spec::validate_file_spec_entry(v.x, d, dict_name, "F", REQUIRED, Version::V10)?;
+    file_spec::validate_file_spec_entry(v.x, v.cancel, d, dict_name, "F", REQUIRED, Version::V10)?;
 
     // Aspect, optional, integer array, length 2
     validate_movie_aspect(v.x, d)?;
@@ -1201,7 +1218,15 @@ pub fn validate_rendition_screen_annotation_structure(
         )));
     }
     v.x.validate_version("Screen annotation", Version::V14)?;
-    optional_content::validate_optional_content(v.x, d, DICT_NAME, "OC", OPTIONAL, Version::V13)?;
+    optional_content::validate_optional_content(
+        v.x,
+        v.cancel,
+        d,
+        DICT_NAME,
+        "OC",
+        OPTIONAL,
+        Version::V13,
+    )?;
     validate_annotation_dict_screen_static(v.x, d, DICT_NAME)
 }
 
@@ -1242,6 +1267,7 @@ fn validate_annotation_dict_printer_mark(
 
 fn validate_trap_net_font_fauxing(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
@@ -1253,6 +1279,7 @@ fn validate_trap_net_font_fauxing(
 
     let mut found = false;
     for (i, o) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         if o.is_null() {
             continue;
         }
@@ -1302,7 +1329,7 @@ fn validate_annotation_dict_trap_net(
     trapnet::validate_trap_net_state_values(v, d, dict_name)?;
 
     // FontFauxing, optional, font dict array
-    validate_trap_net_font_fauxing(v.x, d, dict_name)?;
+    validate_trap_net_font_fauxing(v.x, v.cancel, d, dict_name)?;
 
     validate_integer_entry(v.x, d, dict_name, "F", REQUIRED, Version::V11, None)?;
     Ok(())
@@ -1693,7 +1720,14 @@ fn validate_entry_p(
     };
 
     // check if this indRef points to a pageDict.
-    let d1 = x.dereference_dict_ref(ir)?.cloned();
+    // Only the type is copied: an annotation list can hold many references to one large page.
+    let d1 = x.dereference_dict_ref(ir)?.map(|page| {
+        let mut d1 = Dict::default();
+        if let Some(t) = page.find(b"Type") {
+            d1.set(b"Type", t.clone());
+        }
+        d1
+    });
     let Some(d1) = d1 else {
         d.delete(b"P");
         return Ok(());
@@ -1999,7 +2033,15 @@ fn validate_annotation_dict_concrete(
 ) -> Result<(), Error> {
     // OC, optional, content group dict or content membership dict, since V1.5 (1.3 if relaxed)
     // Specifying the optional content properties for the annotation.
-    optional_content::validate_optional_content(v.x, d, dict_name, "OC", OPTIONAL, Version::V13)?;
+    optional_content::validate_optional_content(
+        v.x,
+        v.cancel,
+        d,
+        dict_name,
+        "OC",
+        OPTIONAL,
+        Version::V13,
+    )?;
 
     // see table 169
     let Some((since, markup)) = annotation_subtype_info(subtype) else {
@@ -2018,7 +2060,7 @@ fn validate_annotation_dict_concrete(
         b"Text" => validate_annotation_dict_text(v.x, d, &k),
         b"Link" => validate_annotation_dict_link(v, d, &k),
         b"FreeText" => validate_annotation_dict_free_text(v.x, d, &k),
-        b"Line" => validate_annotation_dict_line(v.x, d, &k),
+        b"Line" => validate_annotation_dict_line(v.x, v.cancel, d, &k),
         b"Polygon" | b"PolyLine" => validate_annotation_dict_poly_line(v.x, d, &k),
         b"Highlight" | b"Underline" | b"Squiggly" | b"StrikeOut" => {
             validate_text_markup_annotation(v.x, d, &k)
@@ -2026,10 +2068,10 @@ fn validate_annotation_dict_concrete(
         b"Square" | b"Circle" => validate_annotation_dict_circle_or_square(v.x, d, &k),
         b"Stamp" => validate_annotation_dict_stamp(v.x, d, &k),
         b"Caret" => validate_annotation_dict_caret(v.x, d, &k),
-        b"Ink" => validate_annotation_dict_ink(v.x, d, &k),
+        b"Ink" => validate_annotation_dict_ink(v.x, v.cancel, d, &k),
         b"Popup" => validate_annotation_dict_popup(v.x, d, &k),
-        b"FileAttachment" => validate_annotation_dict_file_attachment(v.x, d, &k),
-        b"Sound" => validate_annotation_dict_sound(v.x, d, &k),
+        b"FileAttachment" => validate_annotation_dict_file_attachment(v.x, v.cancel, d, &k),
+        b"Sound" => validate_annotation_dict_sound(v.x, v.cancel, d, &k),
         b"Movie" => validate_annotation_dict_movie(v, d, &k),
         b"Widget" => validate_annotation_dict_widget(v, d, &k),
         b"Screen" => validate_annotation_dict_screen(v, d, &k),

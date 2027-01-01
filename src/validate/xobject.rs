@@ -26,9 +26,9 @@
 //! * [`validate_xobject_resource_dict`] takes the resource dictionary as the object it is, as the
 //!   resource validator of the pages gives it.
 
-use super::Validator;
 use super::colorspace::{ColorSpaceRole, color_space_array_name, validate_color_space_entry};
 use super::file_spec::validate_file_spec_entry;
+use super::function::function_object_identity;
 use super::metadata::validate_metadata;
 use super::object::{
     OPTIONAL, REQUIRED, array_cardinality_error, object_context, validate_array_entry,
@@ -40,12 +40,14 @@ use super::object::{
 };
 use super::optional_content::validate_optional_content;
 use super::page::{validate_group_entry, validate_resource_dict_repaired};
+use super::{Validator, check_cancel};
 use crate::error::Error;
 use crate::filter::{CCITT_FAX, DCT, FLATE, JBIG2, JPX, LZW, RUN_LENGTH};
 use crate::model::deref::type_name;
 use crate::model::{Entry, EntryObject, Version, XRefTable};
 use crate::object::text::string_or_hex_literal;
 use crate::object::{Dict, Object, PdfFilter, Ref, StreamDict};
+use std::sync::atomic::AtomicBool;
 
 /// `isAlternateImageStreamDict`.
 pub const IS_ALTERNATE_IMAGE_STREAM_DICT: bool = true;
@@ -100,11 +102,11 @@ fn validate_reference_dict_page_entry(x: &mut XRefTable, o: &Object) -> Result<(
 }
 
 /// `validateReferenceDict` (8.10.4 Reference XObjects).
-fn validate_reference_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_reference_dict(x: &mut XRefTable, cancel: &AtomicBool, d: &Dict) -> Result<(), Error> {
     let dict_name = "refDict";
 
     // F, file spec, required
-    validate_file_spec_entry(x, d, dict_name, "F", REQUIRED, Version::V10)
+    validate_file_spec_entry(x, cancel, d, dict_name, "F", REQUIRED, Version::V10)
         .map_err(|e| e.context("refDict.F"))?;
 
     // Page, integer or text string, required
@@ -130,7 +132,12 @@ fn validate_reference_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 }
 
 /// `validateOPIDictV13Part1`.
-fn validate_opi_dict_v13_part1(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
+fn validate_opi_dict_v13_part1(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
     let since = Version::V10;
     validate_name_entry(
         x,
@@ -150,7 +157,7 @@ fn validate_opi_dict_v13_part1(x: &mut XRefTable, d: &Dict, dict_name: &str) -> 
         since,
         Some(&|f: f64| f == 1.3),
     )?;
-    validate_file_spec_entry(x, d, dict_name, "F", REQUIRED, since)?;
+    validate_file_spec_entry(x, cancel, d, dict_name, "F", REQUIRED, since)?;
     validate_string_entry(x, d, dict_name, "ID", OPTIONAL, since, None)?;
     validate_string_entry(x, d, dict_name, "Comments", OPTIONAL, since, None)?;
     validate_integer_array_entry(
@@ -273,7 +280,12 @@ fn validate_opi_gray_map(
 }
 
 /// `validateOPITags`: pairs of a TIFF tag number and a text string.
-fn validate_opi_tags(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
+fn validate_opi_tags(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
     let entry_name = "Tags";
     let Some(a) = validate_array_entry(x, d, dict_name, entry_name, OPTIONAL, Version::V10, None)?
     else {
@@ -281,6 +293,7 @@ fn validate_opi_tags(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(),
     };
     validate_array_pairs(&a, dict_name, entry_name, 0)?;
     for (k, pair) in a.chunks_exact(2).enumerate() {
+        check_cancel(cancel)?;
         let i = 2 * k;
         let tag = x.dereference(&pair[0]).map_err(|e| {
             e.context(format!(
@@ -309,7 +322,12 @@ fn validate_opi_tags(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(),
 }
 
 /// `validateOPIDictV13Part2`.
-fn validate_opi_dict_v13_part2(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
+fn validate_opi_dict_v13_part2(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
     let since = Version::V10;
 
     // Resolution, optional, array of numbers, len 2
@@ -361,18 +379,23 @@ fn validate_opi_dict_v13_part2(x: &mut XRefTable, d: &Dict, dict_name: &str) -> 
     validate_boolean_entry(x, d, dict_name, "Transparency", OPTIONAL, since, None)?;
 
     // Tags, optional, array
-    validate_opi_tags(x, d, dict_name)
+    validate_opi_tags(x, cancel, d, dict_name)
 }
 
 /// `validateOPIDictV13` (14.11.7 Open Prepresse interface).
-fn validate_opi_dict_v13(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_opi_dict_v13(x: &mut XRefTable, cancel: &AtomicBool, d: &Dict) -> Result<(), Error> {
     let dict_name = "opiDictV13";
-    validate_opi_dict_v13_part1(x, d, dict_name)?;
-    validate_opi_dict_v13_part2(x, d, dict_name)
+    validate_opi_dict_v13_part1(x, cancel, d, dict_name)?;
+    validate_opi_dict_v13_part2(x, cancel, d, dict_name)
 }
 
 /// `validateOPIInksArray`: `/monochrome` and then pairs of a colourant name and a tint.
-fn validate_opi_inks_array(x: &mut XRefTable, a: &[Object], dict_name: &str) -> Result<(), Error> {
+fn validate_opi_inks_array(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    a: &[Object],
+    dict_name: &str,
+) -> Result<(), Error> {
     if a.len() < 3 || a.len().is_multiple_of(2) {
         return Err(array_cardinality_error(
             dict_name,
@@ -390,6 +413,7 @@ fn validate_opi_inks_array(x: &mut XRefTable, a: &[Object], dict_name: &str) -> 
         )));
     }
     for (k, pair) in a[1..].chunks_exact(2).enumerate() {
+        check_cancel(cancel)?;
         let i = 1 + 2 * k;
         let colorant = x
             .dereference(&pair[0])
@@ -413,7 +437,12 @@ fn validate_opi_inks_array(x: &mut XRefTable, a: &[Object], dict_name: &str) -> 
 }
 
 /// `validateOPIDictInks`.
-fn validate_opi_dict_inks(x: &mut XRefTable, raw: &Object, dict_name: &str) -> Result<(), Error> {
+fn validate_opi_dict_inks(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    raw: &Object,
+    dict_name: &str,
+) -> Result<(), Error> {
     let o = x.dereference(raw)?.clone();
     match o {
         Object::Null => Ok(()),
@@ -427,7 +456,7 @@ fn validate_opi_dict_inks(x: &mut XRefTable, raw: &Object, dict_name: &str) -> R
                 )))
             }
         }
-        Object::Array(a) => validate_opi_inks_array(x, &a, dict_name),
+        Object::Array(a) => validate_opi_inks_array(x, cancel, &a, dict_name),
         other => Err(Error::Validation(format!(
             "{dict_name}.Inks: expected name or array, got {}",
             type_name(&other)
@@ -436,7 +465,7 @@ fn validate_opi_dict_inks(x: &mut XRefTable, raw: &Object, dict_name: &str) -> R
 }
 
 /// `validateOPIDictV20`.
-fn validate_opi_dict_v20(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_opi_dict_v20(x: &mut XRefTable, cancel: &AtomicBool, d: &Dict) -> Result<(), Error> {
     let dict_name = "opiDictV20";
     let since = Version::V10;
 
@@ -458,9 +487,9 @@ fn validate_opi_dict_v20(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
         since,
         Some(&|f: f64| f == 2.0),
     )?;
-    validate_file_spec_entry(x, d, dict_name, "F", REQUIRED, since)?;
+    validate_file_spec_entry(x, cancel, d, dict_name, "F", REQUIRED, since)?;
     validate_string_entry(x, d, dict_name, "MainImage", OPTIONAL, since, None)?;
-    validate_opi_tags(x, d, dict_name)?;
+    validate_opi_tags(x, cancel, d, dict_name)?;
     validate_number_array_entry(
         x,
         d,
@@ -473,7 +502,7 @@ fn validate_opi_dict_v20(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
     validate_rectangle_entry(x, d, dict_name, "CropRect", OPTIONAL, since, None)?;
     validate_boolean_entry(x, d, dict_name, "Overprint", OPTIONAL, since, None)?;
     if let Some(o) = d.find(b"Inks") {
-        validate_opi_dict_inks(x, o, dict_name)?;
+        validate_opi_dict_inks(x, cancel, o, dict_name)?;
     }
     validate_integer_array_entry(
         x,
@@ -497,7 +526,11 @@ fn validate_opi_dict_v20(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 }
 
 /// `validateOPIVersionDict` (14.11.7): exactly one entry, keyed `1.3` or `2.0`.
-fn validate_opi_version_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_opi_version_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     if d.len() != 1 {
         return Err(Error::Validation(
             "must have exactly one entry keyed 1.3 or 2.0".to_string(),
@@ -511,9 +544,9 @@ fn validate_opi_version_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
             return Ok(());
         };
         if opi_version.as_slice() == b"1.3" {
-            validate_opi_dict_v13(x, &d1)?;
+            validate_opi_dict_v13(x, cancel, &d1)?;
         } else {
-            validate_opi_dict_v20(x, &d1)?;
+            validate_opi_dict_v20(x, cancel, &d1)?;
         }
     }
     Ok(())
@@ -522,6 +555,7 @@ fn validate_opi_version_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 /// `validateEntryOPI`: the `OPI` entry of `d`.
 fn validate_entry_opi(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -529,7 +563,7 @@ fn validate_entry_opi(
     since: Version,
 ) -> Result<(), Error> {
     if let Some(d1) = validate_dict_entry(x, d, dict_name, entry_name, required, since, None)? {
-        validate_opi_version_dict(x, &d1)?;
+        validate_opi_version_dict(x, cancel, &d1)?;
     }
     Ok(())
 }
@@ -817,6 +851,7 @@ fn validate_image_arrays(
 fn validate_mask_stream_dict(
     v: &mut Validator<'_>,
     sd: &mut StreamDict,
+    obj_nr: i64,
     depth: u64,
 ) -> Result<(), Error> {
     let (t, _) =
@@ -840,7 +875,7 @@ fn validate_mask_stream_dict(
         ));
     }
 
-    validate_image_stream_dict_inner(v, sd, IS_NO_ALTERNATE_IMAGE_STREAM_DICT, depth)
+    validate_image_stream_dict_inner(v, sd, obj_nr, IS_NO_ALTERNATE_IMAGE_STREAM_DICT, depth)
         .map_err(|e| e.context("mask image stream dict"))
 }
 
@@ -865,7 +900,11 @@ fn validate_mask_entry(
         return Ok(());
     };
     match o {
-        Object::Stream(mut sd) => validate_mask_stream_dict(v, &mut sd, depth).map_err(context),
+        Object::Stream(mut sd) => {
+            let obj_nr =
+                function_object_identity(d.find(entry_name.as_bytes()).unwrap_or(&Object::Null));
+            validate_mask_stream_dict(v, &mut sd, obj_nr, depth).map_err(context)
+        }
         Object::Array(a) => {
             let components = relaxed_indexed_mask_components(v.x, d, &a, components);
             validate_color_key_mask(v, &a, dict_name, components, bits)
@@ -903,7 +942,8 @@ fn validate_alternate_image_stream_dicts(
         v.check()?;
         let context = |e: Error| e.context(format!("{dict_name}.{entry_name}[{i}]"));
         let mut sd = validate_stream_dict_for_object(v.x, o).map_err(context)?;
-        validate_image_stream_dict_inner(v, &mut sd, IS_ALTERNATE_IMAGE_STREAM_DICT, depth)
+        let obj_nr = function_object_identity(o);
+        validate_image_stream_dict_inner(v, &mut sd, obj_nr, IS_ALTERNATE_IMAGE_STREAM_DICT, depth)
             .map_err(context)?;
     }
     Ok(())
@@ -1140,7 +1180,14 @@ fn validate_image_stream_dict_body(
         Version::V12,
         None,
     )? {
-        validate_image_stream_dict_inner(v, &mut sd1, IS_NO_ALTERNATE_IMAGE_STREAM_DICT, depth)?;
+        let obj_nr = function_object_identity(sd.dict.find(b"SMask").unwrap_or(&Object::Null));
+        validate_image_stream_dict_inner(
+            v,
+            &mut sd1,
+            obj_nr,
+            IS_NO_ALTERNATE_IMAGE_STREAM_DICT,
+            depth,
+        )?;
     }
 
     // SMaskInData, integer, optional
@@ -1169,26 +1216,58 @@ fn validate_image_stream_dict_body(
     validate_string_entry(v.x, &sd.dict, dict_name, "ID", OPTIONAL, Version::V13, None)?;
 
     // OPI, dict, optional since V1.2
-    validate_entry_opi(v.x, &sd.dict, dict_name, "OPI", OPTIONAL, Version::V12)?;
+    validate_entry_opi(
+        v.x,
+        v.cancel,
+        &sd.dict,
+        dict_name,
+        "OPI",
+        OPTIONAL,
+        Version::V12,
+    )?;
 
     // Metadata, stream, optional since V1.4
     validate_metadata(v.x, &mut sd.dict, OPTIONAL, Version::V14)?;
 
     // OC, dict, optional since V1.5
-    validate_optional_content(v.x, &sd.dict, dict_name, "OC", OPTIONAL, Version::V15)
+    validate_optional_content(
+        v.x,
+        v.cancel,
+        &sd.dict,
+        dict_name,
+        "OC",
+        OPTIONAL,
+        Version::V15,
+    )
 }
 
 /// `imageTraversal.validate`: one more level of the image graph.
+/// `obj_nr` is the object the image is, 0 if it is direct or the outermost one. A shared image is
+/// validated again only on a deeper path, which needs the depth checks of its descendants.
 fn validate_image_stream_dict_inner(
     v: &mut Validator<'_>,
     sd: &mut StreamDict,
+    obj_nr: i64,
     is_alternate: bool,
     depth: u64,
 ) -> Result<(), Error> {
     v.check()?;
     let depth = depth + 1;
     let _level = v.enter_level("image graph", depth)?;
-    validate_image_stream_dict_body(v, sd, is_alternate, depth)
+    let key = (obj_nr, is_alternate);
+    if v.st
+        .images_validated
+        .get(&key)
+        .is_some_and(|done| depth <= *done)
+    {
+        return Ok(());
+    }
+    validate_image_stream_dict_body(v, sd, is_alternate, depth)?;
+    if obj_nr > 0 && v.st.images_validated.insert(key, depth).is_none() {
+        // The entry, in a B-tree about half full.
+        v.held.grow_by(48)?;
+    }
+    Ok(())
 }
 
 /// `validateImageStreamDict` (8.9.5): the dictionary of an image XObject. The pass counts the
@@ -1203,7 +1282,7 @@ pub fn validate_image_stream_dict(
     sd: &StreamDict,
     is_alternate: bool,
 ) -> Result<(), Error> {
-    validate_image_stream_dict_inner(v, &mut sd.clone(), is_alternate, 0)
+    validate_image_stream_dict_inner(v, &mut sd.clone(), 0, is_alternate, 0)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1271,7 +1350,7 @@ fn validate_form_stream_dict_part1(
         Version::V14,
         None,
     )? {
-        validate_reference_dict(v.x, &d)?;
+        validate_reference_dict(v.x, v.cancel, &d)?;
     }
 
     // Metadata, stream, optional, since V1.4
@@ -1281,6 +1360,7 @@ fn validate_form_stream_dict_part1(
 /// `validateFormStreamDictPart2`. Relaxed validation does not look at `PieceInfo`.
 fn validate_form_stream_dict_part2(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
@@ -1312,11 +1392,11 @@ fn validate_form_stream_dict_part2(
     }
 
     // OPI, dict, optional, since V1.2
-    validate_entry_opi(x, d, dict_name, "OPI", OPTIONAL, Version::V12)?;
+    validate_entry_opi(x, cancel, d, dict_name, "OPI", OPTIONAL, Version::V12)?;
 
     // OC, optional, content group dict or content membership dict (V1.5; relaxed validation
     // takes V1.2)
-    validate_optional_content(x, d, dict_name, "OC", OPTIONAL, Version::V12)?;
+    validate_optional_content(x, cancel, d, dict_name, "OC", OPTIONAL, Version::V12)?;
 
     // Name, name, optional (required in 1.0)
     let required = x.version()? == Version::V10;
@@ -1332,7 +1412,7 @@ fn validate_form_stream_dict_inner(
     // 8.10 Form XObjects
     let dict_name = "formStreamDict";
     validate_form_stream_dict_part1(v, sd, dict_name)?;
-    validate_form_stream_dict_part2(v.x, &sd.dict, dict_name)
+    validate_form_stream_dict_part2(v.x, v.cancel, &sd.dict, dict_name)
 }
 
 /// `validateFormStreamDict` (8.10 Form XObjects): the dictionary of a form XObject. The repairs
@@ -1398,7 +1478,7 @@ fn validate_xobject_stream_dict_missing_subtype(
         return Ok(());
     }
 
-    validate_image_stream_dict_inner(v, sd, IS_NO_ALTERNATE_IMAGE_STREAM_DICT, 0)
+    validate_image_stream_dict_inner(v, sd, 0, IS_NO_ALTERNATE_IMAGE_STREAM_DICT, 0)
         .map_err(|e| e.context("xObject image stream dict"))?;
     sd.dict.set(b"Subtype", Object::name("Image"));
     Ok(())
@@ -1412,7 +1492,9 @@ fn validate_xobject_stream_dict_subtype(
 ) -> Result<(), Error> {
     let r = match subtype {
         b"Form" => validate_form_stream_dict_inner(v, sd),
-        b"Image" => validate_image_stream_dict_inner(v, sd, IS_NO_ALTERNATE_IMAGE_STREAM_DICT, 0),
+        b"Image" => {
+            validate_image_stream_dict_inner(v, sd, 0, IS_NO_ALTERNATE_IMAGE_STREAM_DICT, 0)
+        }
         b"PS" => Err(Error::Validation(
             "PostScript XObjects should not be used".to_string(),
         )),
@@ -1801,14 +1883,14 @@ mod tests {
             Object::String(b"Black".to_vec()),
             Object::Float(0.5),
         ];
-        assert!(validate_opi_inks_array(&mut x, &inks, "D").is_ok());
+        assert!(validate_opi_inks_array(&mut x, &AtomicBool::new(false), &inks, "D").is_ok());
         let bad_tint = [
             Object::name("monochrome"),
             Object::String(b"Black".to_vec()),
             Object::Integer(2),
         ];
-        assert!(validate_opi_inks_array(&mut x, &bad_tint, "D").is_err());
-        assert!(validate_opi_inks_array(&mut x, &inks[..2], "D").is_err());
+        assert!(validate_opi_inks_array(&mut x, &AtomicBool::new(false), &bad_tint, "D").is_err());
+        assert!(validate_opi_inks_array(&mut x, &AtomicBool::new(false), &inks[..2], "D").is_err());
 
         let map = vec![Object::Integer(0); 4];
         assert!(validate_opi_gray_map_length(&map, 2, "D").is_ok());

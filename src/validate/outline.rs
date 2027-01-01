@@ -287,10 +287,16 @@ fn validate_outline_tree_depth(
     let mut visible = 0;
 
     // Process linked list of outline items.
+    let mut visited = BTreeSet::new();
     let mut ir = first;
     while let Some(cur) = ir {
         v.check()?;
         let obj_nr = cur.num;
+        // The repair of an item list can link an item to one that leads back to it, after the scan
+        // that looks for a cycle. Go never returns then (docs/go-differences.md).
+        if !visited.insert(obj_nr) {
+            return Err(Error::Sentinel(Sentinel::BookmarksRepair));
+        }
         total += 1;
 
         let d = handle_outline_item_dict(v, cur)?;

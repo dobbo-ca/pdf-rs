@@ -105,6 +105,12 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
   before it validates that annotation, not after. In Go the target can be the widget that holds the
   action, which overflows the stack. A valid file gives the same result; an invalid one can name
   another entry in its error.
+- **Outline cycles.** The repair of an item list can link an item to one that leads back to it. Go
+  then walks the cycle for ever; here the outline is removed, as for other items that cannot be
+  repaired.
+- **Shared masks.** An image that other images share as `Mask`, `SMask` or `Alternates` is
+  validated once per pass (again on a deeper path, for the depth limit). Go validates it once per
+  path to it, which doubles with each level.
 
 ## Fonts
 

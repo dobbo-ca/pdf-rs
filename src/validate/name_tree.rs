@@ -23,7 +23,6 @@
 //! * `Node.Value` (model/nameTree.go:77) is only needed to find the start resource of a slide
 //!   show; [`node_has_key`] does that.
 
-use super::Validator;
 use super::action::{validate_action_dict_object, validate_java_script_action_dict};
 use super::destination::validate_destination;
 use super::file_spec::{
@@ -42,6 +41,7 @@ use super::object::{
 };
 use super::struct_tree::validate_struct_element_dict_context;
 use super::xobject::validate_xobject_stream_dict;
+use super::{Validator, check_cancel};
 use crate::error::Error;
 use crate::model::deref::{text, type_name};
 use crate::model::{Node, Version, XRefTable};
@@ -49,6 +49,7 @@ use crate::object::string::{hex_decode, unescape};
 use crate::object::text::string_or_hex_literal;
 use crate::object::{Dict, Object, array_copy_bytes, dict_copy_bytes};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 /// What Go keeps in the context of one name tree walk (`javaScriptNameTreeVisit`,
 /// `webCaptureNameTreeVisit`): the values that were validated already.
@@ -336,6 +337,7 @@ fn validate_source_info_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 /// `validateEntrySI` (14.10.5, table 355): a source information dictionary or an array of them.
 fn validate_entry_si(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -350,6 +352,7 @@ fn validate_entry_si(
         Object::Dict(d1) => validate_source_info_dict(x, d1)?,
         Object::Array(a) => {
             for (i, e) in a.iter().enumerate() {
+                check_cancel(cancel)?;
                 if e.is_null() {
                     continue;
                 }
@@ -373,7 +376,11 @@ fn validate_entry_si(
 }
 
 /// `validateWebCaptureContentSetDict` (14.10.4).
-fn validate_web_capture_content_set_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_web_capture_content_set_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     let dict_name = "webCaptureContentSetDict";
     let v10 = Version::V10;
 
@@ -407,7 +414,7 @@ fn validate_web_capture_content_set_dict(x: &mut XRefTable, d: &Dict) -> Result<
     validate_ind_ref_array_entry(x, d, dict_name, "O", REQUIRED, v10, None)?;
 
     // SI, required, source info dict or array of source info dicts
-    validate_entry_si(x, d, dict_name, "SI", REQUIRED, v10)?;
+    validate_entry_si(x, cancel, d, dict_name, "SI", REQUIRED, v10)?;
 
     // CT, optional, string
     validate_string_entry(x, d, dict_name, "CT", OPTIONAL, v10, None)?;
@@ -435,6 +442,7 @@ fn validate_web_capture_content_set_dict(x: &mut XRefTable, d: &Dict) -> Result<
 /// `validateWebCaptureContentSet`: a content set dictionary, validated once per object.
 fn validate_web_capture_content_set(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     o: &Object,
     validated: &mut BTreeSet<i64>,
 ) -> Result<(), Error> {
@@ -450,7 +458,7 @@ fn validate_web_capture_content_set(
     let Some(d) = d else {
         return Err(validation("missing content set dict"));
     };
-    validate_web_capture_content_set_dict(x, &d)?;
+    validate_web_capture_content_set_dict(x, cancel, &d)?;
     if obj_nr > 0 {
         validated.insert(obj_nr);
     }
@@ -474,12 +482,19 @@ fn validate_web_capture_name_tree_value(
             .map_err(|e| e.context(format!("{name} name tree value: dereference")))?
             .clone();
     match &value {
-        Object::Dict(_) => validate_web_capture_content_set(v.x, o, &mut scope.wc_content_sets)?,
+        Object::Dict(_) => {
+            validate_web_capture_content_set(v.x, v.cancel, o, &mut scope.wc_content_sets)?
+        }
         Object::Array(a) => {
             for (i, content_set) in a.iter().enumerate() {
                 v.check()?;
-                validate_web_capture_content_set(v.x, content_set, &mut scope.wc_content_sets)
-                    .map_err(|e| e.context(format!("{name} name tree value[{i}]")))?;
+                validate_web_capture_content_set(
+                    v.x,
+                    v.cancel,
+                    content_set,
+                    &mut scope.wc_content_sets,
+                )
+                .map_err(|e| e.context(format!("{name} name tree value[{i}]")))?;
             }
         }
         other => {
@@ -562,7 +577,11 @@ fn is_empty_embedded_file_specification(x: &mut XRefTable, o: &Object) -> bool {
 /// `validateEmbeddedFilesNameTreeValue` (7.11.4): a file specification for an embedded file
 /// stream. Relaxed validation accepts a null value, an empty `EF` and an `EF` that does not match
 /// a file name entry.
-fn validate_embedded_files_name_tree_value(x: &mut XRefTable, o: &Object) -> Result<(), Error> {
+fn validate_embedded_files_name_tree_value(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    o: &Object,
+) -> Result<(), Error> {
     // Relaxed: the version check is for 1.1.
     x.validate_version("EmbeddedFilesNameTreeValue", Version::V11)?;
 
@@ -573,7 +592,7 @@ fn validate_embedded_files_name_tree_value(x: &mut XRefTable, o: &Object) -> Res
     if null {
         return Ok(());
     }
-    let f = validate_file_specification_without_link_collection(x, o)
+    let f = validate_file_specification_without_link_collection(x, cancel, o)
         .map_err(|e| e.context("EmbeddedFiles name tree value"))?;
     if is_embedded_file_specification(x, &f)
         || is_empty_embedded_file_specification(x, &f)
@@ -589,6 +608,7 @@ fn validate_embedded_files_name_tree_value(x: &mut XRefTable, o: &Object) -> Res
 /// `validateRichMediaAssetNameTreeValue`: an embedded file specification.
 fn validate_rich_media_asset_name_tree_value(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     o: &Object,
     since: Version,
 ) -> Result<(), Error> {
@@ -608,7 +628,7 @@ fn validate_rich_media_asset_name_tree_value(
             "RichMedia Assets name tree value: expected embedded file specification",
         ));
     }
-    validate_file_specification_without_link_collection(x, o)
+    validate_file_specification_without_link_collection(x, cancel, o)
         .map_err(|e| e.context("RichMedia Assets name tree value"))?;
 
     let Some(raw_ef) = d.find(b"EF").cloned() else {
@@ -645,6 +665,7 @@ fn validate_rich_media_asset_name_tree_value(
 /// `validateSlideShowResource`: a file specification, a stream or another dictionary.
 fn validate_slide_show_resource(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     o: &Object,
     since: Version,
 ) -> Result<(), Error> {
@@ -682,13 +703,17 @@ fn validate_slide_show_resource(
         return Ok(());
     }
 
-    validate_file_specification_without_link_collection(x, o)
+    validate_file_specification_without_link_collection(x, cancel, o)
         .map_err(|e| e.context("slide show resource file specification"))?;
     Ok(())
 }
 
 /// `validateLegacySlideShowResource`.
-fn validate_legacy_slide_show_resource(x: &mut XRefTable, o: &Object) -> Result<(), Error> {
+fn validate_legacy_slide_show_resource(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    o: &Object,
+) -> Result<(), Error> {
     let resource = x
         .dereference(o)
         .map_err(|e| e.context("slide show resource: dereference"))?;
@@ -701,13 +726,14 @@ fn validate_legacy_slide_show_resource(x: &mut XRefTable, o: &Object) -> Result<
     if d.find(b"Type").is_none() {
         return Ok(());
     }
-    validate_slide_show_resource(x, o, Version::V14)
+    validate_slide_show_resource(x, cancel, o, Version::V14)
 }
 
 /// `validateLegacySlideShowResources`: a flat array of keys and resource references, accepted in
 /// relaxed mode.
 fn validate_legacy_slide_show_resources(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     a: &[Object],
     start_resource: &str,
 ) -> Result<(), Error> {
@@ -718,6 +744,7 @@ fn validate_legacy_slide_show_resources(
 
     let mut found = false;
     for (n, pair) in a.chunks_exact(2).enumerate() {
+        check_cancel(cancel)?;
         let i = n * 2;
         let [key_raw, resource] = pair else {
             continue;
@@ -734,7 +761,7 @@ fn validate_legacy_slide_show_resources(
                 i + 1
             )));
         }
-        validate_legacy_slide_show_resource(x, resource)
+        validate_legacy_slide_show_resource(x, cancel, resource)
             .map_err(|e| e.context(format!("{dict_name}.{entry_name}[{}]", i + 1)))?;
     }
     if !found {
@@ -777,7 +804,7 @@ fn validate_slide_show_resources(
     let resources = validate_entry(v.x, d, dict_name, entry_name, REQUIRED, Version::V14)?;
     // Relaxed: a flat array is accepted.
     if let Some(Object::Array(a)) = &resources {
-        return validate_legacy_slide_show_resources(v.x, a, start_resource);
+        return validate_legacy_slide_show_resources(v.x, v.cancel, a, start_resource);
     }
     let Some(Object::Dict(resources_dict)) = resources else {
         return Err(validation(format!(
@@ -931,9 +958,11 @@ fn validate_name_tree_value(
         "Templates" => validate_templates_name_tree_value(v.x, o, Version::V13),
         "IDS" => validate_ids_name_tree_value(v, scope, o, Version::V13),
         "URLS" => validate_urls_name_tree_value(v, scope, o, Version::V13),
-        "EmbeddedFiles" => validate_embedded_files_name_tree_value(v.x, o),
-        "RichMediaAssets" => validate_rich_media_asset_name_tree_value(v.x, o, Version::V10),
-        "SlideShowResources" => validate_slide_show_resource(v.x, o, Version::V14),
+        "EmbeddedFiles" => validate_embedded_files_name_tree_value(v.x, v.cancel, o),
+        "RichMediaAssets" => {
+            validate_rich_media_asset_name_tree_value(v.x, v.cancel, o, Version::V10)
+        }
+        "SlideShowResources" => validate_slide_show_resource(v.x, v.cancel, o, Version::V14),
         "AlternatePresentations" => {
             validate_alternate_presentations_name_tree_value(v, o, Version::V14)
         }

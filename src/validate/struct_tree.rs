@@ -11,7 +11,6 @@
 //! element inside a `K` array or dictionary is not stored back (it has no reference to find it
 //! by).
 
-use super::Validator;
 use super::name_tree::validate_name_tree;
 use super::number_tree::{
     check_validation_tree, store_dict_entry, validate_number_tree, wrap_recursion_error,
@@ -20,11 +19,13 @@ use super::object::{
     OPTIONAL, object_context, validate_dict_entry, validate_integer_entry, validate_name_entry,
     validate_string_entry,
 };
+use super::{Validator, check_cancel};
 use crate::error::{Error, Sentinel};
 use crate::model::deref::type_name;
 use crate::model::{Version, XRefTable};
 use crate::object::{Dict, Object, Ref};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
 /// `model.StructureTreeVisit` (recursion.go:217): the ancestors of the node being validated,
 /// and the depth at which each completed subtree was validated.
@@ -228,6 +229,7 @@ fn validate_struct_element_dict_entry_k_depth(
             }
             Object::Array(a) => {
                 for (i, e) in a.iter().enumerate() {
+                    v.check()?;
                     validate_struct_element_dict_entry_k_array_element(
                         v, e, i, use_ids, depth, visit,
                     )?;
@@ -523,6 +525,7 @@ fn validate_struct_tree_root_dict_entry_k_depth(
             }
             Object::Array(a) => {
                 for (i, e) in a.iter().enumerate() {
+                    v.check()?;
                     validate_struct_tree_root_dict_entry_k_array_element(v, e, i, use_ids, visit)?;
                 }
                 Ok(())
@@ -550,8 +553,13 @@ pub fn validate_struct_tree_root_k_context(
 }
 
 /// `processStructTreeClassMapDict`: every value is a dictionary or an array of dictionaries.
-fn process_struct_tree_class_map_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn process_struct_tree_class_map_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     for (name, o) in d.iter() {
+        check_cancel(cancel)?;
         let name = String::from_utf8_lossy(name);
 
         match x
@@ -759,7 +767,7 @@ fn validate_struct_tree_root_dict(v: &mut Validator<'_>, d: &Dict) -> Result<(),
     // Optional entry ClassMap: dict
     let d1 = validate_dict_entry(v.x, d, dict_name, "ClassMap", OPTIONAL, Version::V10, None)?;
     if let Some(d1) = d1 {
-        process_struct_tree_class_map_dict(v.x, &d1)?;
+        process_struct_tree_class_map_dict(v.x, v.cancel, &d1)?;
     }
     Ok(())
 }

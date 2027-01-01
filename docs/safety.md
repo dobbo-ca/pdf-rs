@@ -40,7 +40,7 @@ pdf-rs reads untrusted files. What stands between the input and the allocator or
   field and other trees have cycle and duplicate checks that return the sentinels Go has. The
   recursions of validation, which can nest in each other, also have one limit together
   (`MAX_NESTED_LEVELS`, 1024), so that they fit in a 2 MiB stack (from `opt-level` 1 up).
-- **Cancellation.** A call checks the cancel flag per object, row or stream, so a hostile input
+- **Cancellation.** A call checks the cancel flag per object, array element, row or stream, so a hostile input
   that is slow rather than large can be stopped.
 - **Decode bombs.** A stream is decoded under `max_decode_bytes`, a document under
   `max_total_decode_bytes`, an image under `max_image_pixels` and `max_image_bytes`. The filters

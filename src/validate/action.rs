@@ -29,7 +29,6 @@
 //!   `media::rendition_page_annotations`, `page::validate_transition_dict` and
 //!   `optional_content::validate_optional_content_group_dict`, as they are written now.
 
-use super::Validator;
 use super::destination::{
     validate_action_destination_entry, validate_remote_action_destination_entry,
 };
@@ -43,6 +42,7 @@ use super::object::{
     validate_rectangle_entry, validate_stream_dict_entry, validate_stream_dict_for_object,
     validate_string_entry,
 };
+use super::{Validator, check_cancel};
 use super::{annotation, media, optional_content, page, three_d};
 use crate::error::{Error, Sentinel};
 use crate::model::deref::{text, type_name};
@@ -51,6 +51,7 @@ use crate::object::string::{hex_decode, unescape};
 use crate::object::text::{hex_literal_to_string, string_literal_to_string};
 use crate::object::{Dict, Object, Ref, StreamDict};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -93,8 +94,13 @@ fn validate_go_to_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> R
 }
 
 /// `validateGoToRActionDict` (12.6.4.3).
-fn validate_go_to_r_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
-    validate_file_spec_entry(x, d, dict_name, "F", REQUIRED, Version::V11)?;
+fn validate_go_to_r_action_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
+    validate_file_spec_entry(x, cancel, d, dict_name, "F", REQUIRED, Version::V11)?;
     validate_remote_action_destination_entry(x, d, dict_name, "D")?;
     validate_boolean_entry(x, d, dict_name, "NewWindow", OPTIONAL, Version::V12, None)?;
     Ok(())
@@ -221,7 +227,7 @@ fn validate_go_to_e_action_dict(
     dict_name: &str,
 ) -> Result<bool, Error> {
     // F, optional, file specification
-    let f = validate_file_spec_entry(v.x, d, dict_name, "F", OPTIONAL, Version::V11)?;
+    let f = validate_file_spec_entry(v.x, v.cancel, d, dict_name, "F", OPTIONAL, Version::V11)?;
 
     // D, required, name, byte string or array
     let repaired = validate_remote_action_destination_entry(v.x, d, dict_name, "D").is_err()
@@ -249,8 +255,13 @@ fn validate_win_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 }
 
 /// `validateLaunchActionDict` (12.6.4.5).
-fn validate_launch_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
-    validate_file_spec_entry(x, d, dict_name, "F", OPTIONAL, Version::V11)?;
+fn validate_launch_action_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
+    validate_file_spec_entry(x, cancel, d, dict_name, "F", OPTIONAL, Version::V11)?;
     // Win, optional, dict. Mac and Unix are undefined dictionaries.
     let win = validate_dict_entry(x, d, dict_name, "Win", OPTIONAL, Version::V10, None)?;
     if let Some(win) = win {
@@ -303,8 +314,13 @@ fn validate_destination_bead_entry(
 }
 
 /// `validateThreadActionDict` (12.6.4.6).
-fn validate_thread_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
-    validate_file_spec_entry(x, d, dict_name, "F", OPTIONAL, Version::V11)?;
+fn validate_thread_action_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
+    validate_file_spec_entry(x, cancel, d, dict_name, "F", OPTIONAL, Version::V11)?;
     validate_destination_thread_entry(x, d, dict_name, "D", REQUIRED, Version::V10)?;
     validate_destination_bead_entry(x, d, dict_name, "B", OPTIONAL, Version::V10)
 }
@@ -366,6 +382,7 @@ fn validate_sound_sampling_rate(x: &mut XRefTable, d: &Dict) -> Result<(), Error
 /// [`Error::Validation`] and the errors of the lookups.
 pub fn validate_sound_dict_entry(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -389,7 +406,7 @@ pub fn validate_sound_dict_entry(
     )?;
 
     // F, optional, file specification for self-describing external sound data.
-    validate_file_spec_entry(x, &sd.dict, dict_name, "F", OPTIONAL, Version::V12)?;
+    validate_file_spec_entry(x, cancel, &sd.dict, dict_name, "F", OPTIONAL, Version::V12)?;
 
     // R, required without F, number - sampling rate
     validate_sound_sampling_rate(x, &sd.dict)?;
@@ -433,8 +450,13 @@ pub fn validate_sound_dict_entry(
 }
 
 /// `validateSoundActionDict` (12.6.4.8).
-fn validate_sound_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
-    validate_sound_dict_entry(x, d, dict_name, "Sound", REQUIRED, Version::V10)?;
+fn validate_sound_action_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
+    validate_sound_dict_entry(x, cancel, d, dict_name, "Sound", REQUIRED, Version::V10)?;
 
     // Volume, optional, number: -1.0 .. +1.0
     validate_number_entry(
@@ -688,7 +710,11 @@ fn validate_movie_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> R
 // Hide, named and form actions
 
 /// `validateHideActionDictEntryT`: the target of a hide action.
-fn validate_hide_action_dict_entry_t(x: &mut XRefTable, o: &Object) -> Result<(), Error> {
+fn validate_hide_action_dict_entry_t(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    o: &Object,
+) -> Result<(), Error> {
     match o {
         Object::String(_) | Object::Hex(_) => {
             // Ensure UTF16 correctness.
@@ -701,6 +727,7 @@ fn validate_hide_action_dict_entry_t(x: &mut XRefTable, o: &Object) -> Result<()
         // A mixed array of annotation dictionary references and strings.
         Object::Array(a) => {
             for (i, el) in a.iter().enumerate() {
+                check_cancel(cancel)?;
                 let target = x
                     .dereference(el)
                     .map_err(|e| e.context(format!("Hide.T[{i}]: dereference")))?
@@ -742,7 +769,12 @@ fn validate_hide_action_dict_entry_t(x: &mut XRefTable, o: &Object) -> Result<()
 }
 
 /// `validateHideActionDict` (12.6.4.10).
-fn validate_hide_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
+fn validate_hide_action_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
     // T, required, dict, text string or array
     let Some(t) = d.find(b"T").filter(|o| !o.is_null()) else {
         return Err(Error::Validation(
@@ -756,7 +788,7 @@ fn validate_hide_action_dict(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Re
     if target.is_null() {
         return Err(Error::Validation("Hide.T: missing object".to_string()));
     }
-    validate_hide_action_dict_entry_t(x, &target)?;
+    validate_hide_action_dict_entry_t(x, cancel, &target)?;
 
     // H, optional, boolean
     validate_boolean_entry(x, d, dict_name, "H", OPTIONAL, Version::V10, None)?;
@@ -866,10 +898,11 @@ fn validate_reset_form_action_dict(
 /// `validateImportDataActionDict` (12.7.5.4).
 fn validate_import_data_action_dict(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
-    validate_file_spec_entry(x, d, dict_name, "F", OPTIONAL, Version::V11)?;
+    validate_file_spec_entry(x, cancel, d, dict_name, "F", OPTIONAL, Version::V11)?;
     Ok(())
 }
 
@@ -937,7 +970,12 @@ fn validate_set_ocg_state_group(
 
 /// `validateSetOCGStateArray`: sequences of an operator (`ON`, `OFF` or `Toggle`) and its
 /// optional content groups.
-fn validate_set_ocg_state_array(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
+fn validate_set_ocg_state_array(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
     let entry_name = "State";
     let a = validate_array_entry(x, d, dict_name, entry_name, REQUIRED, Version::V10, None)?
         .unwrap_or_default();
@@ -951,6 +989,7 @@ fn validate_set_ocg_state_array(x: &mut XRefTable, d: &Dict, dict_name: &str) ->
     }
     let (mut operator_seen, mut operand_seen) = (false, false);
     for (i, raw) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         let operator = match x.dereference(raw) {
             Err(e) => {
                 return Err(e.context(format!("{dict_name}.{entry_name}[{i}]: dereference")));
@@ -994,10 +1033,11 @@ fn validate_set_ocg_state_array(x: &mut XRefTable, d: &Dict, dict_name: &str) ->
 /// `validateSetOCGStateActionDict` (12.6.4.12).
 fn validate_set_ocg_state_action_dict(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
-    validate_set_ocg_state_array(x, d, dict_name)?;
+    validate_set_ocg_state_array(x, cancel, d, dict_name)?;
     validate_boolean_entry(x, d, dict_name, "PreserveRB", OPTIONAL, Version::V10, None)?;
     Ok(())
 }
@@ -1219,20 +1259,20 @@ fn validate_action_dict_core(
     let dn = name.as_str();
     let r = match s {
         b"GoTo" => validate_go_to_action_dict(v.x, d, dn).map(|()| false),
-        b"GoToR" => validate_go_to_r_action_dict(v.x, d, dn).map(|()| false),
+        b"GoToR" => validate_go_to_r_action_dict(v.x, v.cancel, d, dn).map(|()| false),
         b"GoToE" => validate_go_to_e_action_dict(v, d, dn),
-        b"Launch" => validate_launch_action_dict(v.x, d, dn).map(|()| false),
-        b"Thread" => validate_thread_action_dict(v.x, d, dn).map(|()| false),
+        b"Launch" => validate_launch_action_dict(v.x, v.cancel, d, dn).map(|()| false),
+        b"Thread" => validate_thread_action_dict(v.x, v.cancel, d, dn).map(|()| false),
         b"URI" => validate_uri_action_dict(v.x, d, dn).map(|()| false),
-        b"Sound" => validate_sound_action_dict(v.x, d, dn).map(|()| false),
+        b"Sound" => validate_sound_action_dict(v.x, v.cancel, d, dn).map(|()| false),
         b"Movie" => validate_movie_action_dict(v.x, d, dn).map(|()| false),
-        b"Hide" => validate_hide_action_dict(v.x, d, dn).map(|()| false),
+        b"Hide" => validate_hide_action_dict(v.x, v.cancel, d, dn).map(|()| false),
         b"Named" => validate_named_action_dict(v.x, d, dn).map(|()| false),
         b"SubmitForm" => validate_submit_form_action_dict(v.x, d, dn).map(|()| false),
         b"ResetForm" => validate_reset_form_action_dict(v.x, d, dn).map(|()| false),
-        b"ImportData" => validate_import_data_action_dict(v.x, d, dn).map(|()| false),
+        b"ImportData" => validate_import_data_action_dict(v.x, v.cancel, d, dn).map(|()| false),
         b"JavaScript" => validate_java_script_action_dict(v.x, d, dn).map(|()| false),
-        b"SetOCGState" => validate_set_ocg_state_action_dict(v.x, d, dn).map(|()| false),
+        b"SetOCGState" => validate_set_ocg_state_action_dict(v.x, v.cancel, d, dn).map(|()| false),
         b"Rendition" => validate_rendition_action_dict(v, d, dn).map(|()| false),
         b"Trans" => validate_trans_action_dict(v.x, d, dn).map(|()| false),
         _ => validate_go_to_3d_view_action_dict(v, d, owner_obj_nr, dn).map(|()| false),

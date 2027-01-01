@@ -150,10 +150,7 @@ impl<'a> Validator<'a> {
     /// # Errors
     /// [`Error::Cancelled`] once the cancel flag is set.
     pub fn check(&self) -> Result<(), Error> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        Ok(())
+        check_cancel(self.cancel)
     }
 
     /// `CheckRecursionDepth` for the recursion `name` at `depth`, and the limit for the levels that
@@ -175,6 +172,19 @@ impl<'a> Validator<'a> {
             _open: Rc::clone(&self.levels),
         })
     }
+}
+
+/// `contextutil.Check(c)`, for a validator that has the table only. A loop calls it for each
+/// element that it copies or validates as an object of its own: one array can name a large object
+/// millions of times.
+///
+/// # Errors
+/// [`Error::Cancelled`] once the cancel flag is set.
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
 }
 
 fn lossy(b: &[u8]) -> String {
@@ -246,7 +256,7 @@ fn validate_document_info_before_root(
     if !metadata_authoritative {
         return Ok(false);
     }
-    validate_document_info_object(v.x).map_err(|e| e.context("document info"))?;
+    validate_document_info_object(v.x, v.cancel).map_err(|e| e.context("document info"))?;
     Ok(true)
 }
 
@@ -258,7 +268,7 @@ fn validate_document_info_after_root(
     if metadata_authoritative {
         return Ok(());
     }
-    validate_document_info_object(v.x).map_err(|e| e.context("document info"))
+    validate_document_info_object(v.x, v.cancel).map_err(|e| e.context("document info"))
 }
 
 /// `fixInfoDict`: an info reference that points to the metadata stream is cleared.
@@ -498,6 +508,7 @@ fn validate_names(
     let mut d1 = Dict::default();
 
     for (tree_key, value) in d.iter() {
+        v.check()?;
         let tree_name = lossy(tree_key);
 
         // Relaxed: an unknown name is skipped.
@@ -554,6 +565,7 @@ fn validate_named_destinations(
     };
 
     for (key, o) in dests.iter() {
+        v.check()?;
         destination::validate_destination(v.x, o, false)
             .map_err(|e| e.context(format!("named destination {}", lossy(key))))?;
     }
@@ -727,8 +739,13 @@ fn validate_lang(
 }
 
 /// `validateCaptureCommandDictArray`.
-fn validate_capture_command_dict_array(x: &mut XRefTable, a: &[Object]) -> Result<(), Error> {
+fn validate_capture_command_dict_array(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    a: &[Object],
+) -> Result<(), Error> {
     for (i, o) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         let d = x
             .dereference_dict(o)
             .map_err(|e| {
@@ -752,7 +769,11 @@ fn validate_capture_command_dict_array(x: &mut XRefTable, a: &[Object]) -> Resul
 }
 
 /// `validateWebCaptureInfoDict`.
-fn validate_web_capture_info_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_web_capture_info_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     let dict_name = "webCaptureInfoDict";
 
     // V, required, since V1.3, number
@@ -764,7 +785,7 @@ fn validate_web_capture_info_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Err
         .map_err(|e| e.context(format!("{dict_name}.C")))?;
 
     match a {
-        Some(a) => validate_capture_command_dict_array(x, &a),
+        Some(a) => validate_capture_command_dict_array(x, cancel, &a),
         None => Ok(()),
     }
 }
@@ -783,7 +804,7 @@ fn validate_spider_info(
     else {
         return Ok(());
     };
-    validate_web_capture_info_dict(v.x, &d).map_err(context)
+    validate_web_capture_info_dict(v.x, v.cancel, &d).map_err(context)
 }
 
 /// `validateOutputIntentDict`: relaxed validation does not require `S` and
@@ -854,6 +875,7 @@ fn validate_output_intents(
     };
 
     for (i, o) in a.iter().enumerate() {
+        check_cancel(v.cancel)?;
         let d = x
             .dereference_dict(o)
             .map_err(|e| {
@@ -882,10 +904,11 @@ fn validate_output_intents(
 ///
 /// # Errors
 /// [`Error::Validation`] for an entry that is not valid, and the errors of the dereference.
-pub fn validate_piece_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+pub fn validate_piece_dict(x: &mut XRefTable, cancel: &AtomicBool, d: &Dict) -> Result<(), Error> {
     let dict_name = "pieceDict";
 
     for (name, o) in d.iter() {
+        check_cancel(cancel)?;
         let context = || object_context(&format!("{dict_name}.{}", lossy(name)), Some(o));
         let d1 = x
             .dereference_dict(o)
@@ -912,6 +935,7 @@ pub fn validate_piece_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 /// As [`validate_piece_dict`].
 pub fn validate_piece_info(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -926,7 +950,7 @@ pub fn validate_piece_info(
         return Ok(false);
     };
 
-    validate_piece_dict(x, &piece_dict).map_err(context)?;
+    validate_piece_dict(x, cancel, &piece_dict).map_err(context)?;
     Ok(true)
 }
 
@@ -1048,6 +1072,7 @@ fn validate_requirements(
     };
 
     for (i, o) in a.iter().enumerate() {
+        check_cancel(v.cancel)?;
         let d = x
             .dereference_dict(o)
             .map_err(|e| {
@@ -1132,8 +1157,13 @@ fn validate_collection_field_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Err
 }
 
 /// `validateCollectionSchemaDict`: the entries in key order.
-fn validate_collection_schema_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_collection_schema_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     for (k, v) in d.iter() {
+        check_cancel(cancel)?;
         let context = || object_context(&format!("Collection.Schema.{}", lossy(k)), Some(v));
 
         if k.as_slice() == b"Type" {
@@ -1184,6 +1214,7 @@ fn validate_collection(
     required: bool,
     since: Version,
 ) -> Result<(), Error> {
+    let cancel = v.cancel;
     let x = &mut *v.x;
     let raw = root.find(b"Collection").cloned();
     let context = dict_entry_context("rootDict", "Collection", raw.as_ref());
@@ -1211,7 +1242,7 @@ fn validate_collection(
     let d1 = validate_dict_entry(x, &d, dict_name, "Schema", OPTIONAL, since, None)
         .map_err(|e| fail(e, "Schema"))?;
     if let Some(d1) = d1 {
-        validate_collection_schema_dict(x, &d1).map_err(|e| fail(e, "Schema"))?;
+        validate_collection_schema_dict(x, cancel, &d1).map_err(|e| fail(e, "Schema"))?;
     }
 
     // D, optional string
@@ -1428,7 +1459,7 @@ fn validate_root_object(v: &mut Validator<'_>, root: &mut Dict) -> Result<(), Er
     // Validate form fields against page annotations.
     v.check()?;
     if v.x.form.is_some() {
-        form::validate_form_fields_against_page_annotations(v.x)
+        form::validate_form_fields_against_page_annotations(v)
             .map_err(|e| e.context("form fields/page annotations"))?;
         // Go's `XRefTable.Form` is the catalog's `AcroForm` map: the repaired fields go there.
         form::sync_acro_form(v.x, root);
@@ -1918,6 +1949,22 @@ mod tests {
             run(Version::V17, &spider, validate_spider_info, Version::V13),
             Ok(())
         );
+    }
+
+    /// The validators that have the table only see the cancel flag too, before the first element.
+    #[test]
+    fn a_loop_over_entries_can_be_cancelled() {
+        let cancel = AtomicBool::new(true);
+        let mut x = table(Version::V17);
+        let d = dict(&[("k", Object::Null)]);
+        let a = [Object::Null, Object::Null];
+        for r in [
+            validate_collection_schema_dict(&mut x, &cancel, &d),
+            validate_capture_command_dict_array(&mut x, &cancel, &a),
+            validate_piece_dict(&mut x, &cancel, &d),
+        ] {
+            assert_eq!(r, Err(Error::Cancelled));
+        }
     }
 
     /// Each family may be at its own limit, all of them together may not go over the total.

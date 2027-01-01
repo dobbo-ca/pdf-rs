@@ -66,7 +66,7 @@ use super::object::{
     validate_string_entry,
 };
 use super::{
-    Validator, action, colorspace, extgstate, font, pattern, property, shading,
+    Validator, action, check_cancel, colorspace, extgstate, font, pattern, property, shading,
     validate_piece_info, xobject,
 };
 use crate::error::Error;
@@ -75,6 +75,7 @@ use crate::model::deref::type_name;
 use crate::model::{PageTreeVisit, Version, XRefTable};
 use crate::object::{Array, Dict, Object, Rect, Ref, array_copy_bytes, dict_copy_bytes};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -297,7 +298,12 @@ fn store_entry_dict(x: &mut XRefTable, d: &mut Dict, key: &[u8], nd: Dict) -> Re
 
 /// `validateContents`: `o` is the dereferenced `Contents` entry of `d`. An empty array, string
 /// or dictionary is removed from `d`.
-fn validate_contents(x: &mut XRefTable, o: &Object, d: &mut Dict) -> Result<(), Error> {
+fn validate_contents(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    o: &Object,
+    d: &mut Dict,
+) -> Result<(), Error> {
     match o {
         // No further processing.
         Object::Stream(_) => {}
@@ -306,6 +312,7 @@ fn validate_contents(x: &mut XRefTable, o: &Object, d: &mut Dict) -> Result<(), 
         Object::Array(a) => {
             let mut has_contents = false;
             for obj in a {
+                check_cancel(cancel)?;
                 let (sd, _) = x
                     .dereference_stream_dict(obj)
                     .map_err(|e| e.context("page contents"))?;
@@ -352,7 +359,11 @@ fn validate_contents(x: &mut XRefTable, o: &Object, d: &mut Dict) -> Result<(), 
 }
 
 /// `validatePageContents`.
-fn validate_page_contents(x: &mut XRefTable, d: &mut Dict) -> Result<(), Error> {
+fn validate_page_contents(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &mut Dict,
+) -> Result<(), Error> {
     let Some(raw) = d.find(b"Contents").cloned() else {
         return Ok(());
     };
@@ -363,7 +374,7 @@ fn validate_page_contents(x: &mut XRefTable, d: &mut Dict) -> Result<(), Error> 
     if o.is_null() {
         return Ok(());
     }
-    validate_contents(x, &o, d)
+    validate_contents(x, cancel, &o, d)
 }
 
 /// `validatePageResources`: relaxed validation digests a missing resource dictionary (a page
@@ -787,6 +798,7 @@ fn validate_number_format_dict(x: &mut XRefTable, d: &Dict, since: Version) -> R
 /// `validateNumberFormatArrayEntry`: a non empty array of number format dictionaries.
 fn validate_number_format_array_entry(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -806,6 +818,7 @@ fn validate_number_format_array_entry(
         return Ok(());
     };
     for (i, o) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         let nf = x
             .dereference_dict(o)
             .map_err(|e| e.context(format!("{dict_name}.{entry_name}[{i}]")))?
@@ -824,6 +837,7 @@ fn validate_number_format_array_entry(
 /// `validateRectilinearMeasureDict` (table 261).
 fn validate_rectilinear_measure_dict(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     since: Version,
 ) -> Result<(), Error> {
@@ -834,23 +848,23 @@ fn validate_rectilinear_measure_dict(
 
     // X, number format array, required, for measurement of change along the x axis and, if Y
     // is not present, along the y axis as well.
-    validate_number_format_array_entry(x, d, dict_name, "X", REQUIRED, since)?;
+    validate_number_format_array_entry(x, cancel, d, dict_name, "X", REQUIRED, since)?;
 
     // Y, number format array, required when the x and y scales have different units or
     // conversion factors.
-    validate_number_format_array_entry(x, d, dict_name, "Y", OPTIONAL, since)?;
+    validate_number_format_array_entry(x, cancel, d, dict_name, "Y", OPTIONAL, since)?;
 
     // D, number format array, required, for measurement of distance in any direction.
-    validate_number_format_array_entry(x, d, dict_name, "D", REQUIRED, since)?;
+    validate_number_format_array_entry(x, cancel, d, dict_name, "D", REQUIRED, since)?;
 
     // A, number format array, required, for measurement of area.
-    validate_number_format_array_entry(x, d, dict_name, "A", REQUIRED, since)?;
+    validate_number_format_array_entry(x, cancel, d, dict_name, "A", REQUIRED, since)?;
 
     // T, number format array, optional, for measurement of angles.
-    validate_number_format_array_entry(x, d, dict_name, "T", OPTIONAL, since)?;
+    validate_number_format_array_entry(x, cancel, d, dict_name, "T", OPTIONAL, since)?;
 
     // S, number format array, optional, for measurement of the slope of a line.
-    validate_number_format_array_entry(x, d, dict_name, "S", OPTIONAL, since)?;
+    validate_number_format_array_entry(x, cancel, d, dict_name, "S", OPTIONAL, since)?;
 
     // O, number array, optional, two numbers: the origin of the measurement coordinate system
     // in default user space coordinates.
@@ -1119,7 +1133,12 @@ fn validate_geospatial_measure_dict(
 ///
 /// # Errors
 /// [`Error::Validation`] and the errors of the lookups.
-pub fn validate_measure_dict(x: &mut XRefTable, d: &Dict, since: Version) -> Result<(), Error> {
+pub fn validate_measure_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    since: Version,
+) -> Result<(), Error> {
     let dict_name = "measureDict";
 
     validate_name_entry(
@@ -1134,14 +1153,19 @@ pub fn validate_measure_dict(x: &mut XRefTable, d: &Dict, since: Version) -> Res
 
     let subtype = validate_name_entry(x, d, dict_name, "Subtype", OPTIONAL, since, None)?;
     match subtype.as_deref() {
-        None | Some(b"RL") => validate_rectilinear_measure_dict(x, d, since),
+        None | Some(b"RL") => validate_rectilinear_measure_dict(x, cancel, d, since),
         Some(b"GEO") => validate_geospatial_measure_dict(x, d, since),
         _ => Ok(()),
     }
 }
 
 /// `validateViewportDict` (table 260).
-fn validate_viewport_dict(x: &mut XRefTable, d: &Dict, since: Version) -> Result<(), Error> {
+fn validate_viewport_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    since: Version,
+) -> Result<(), Error> {
     let dict_name = "viewportDict";
 
     validate_name_entry(
@@ -1161,7 +1185,7 @@ fn validate_viewport_dict(x: &mut XRefTable, d: &Dict, since: Version) -> Result
     // Measure, optional, dict
     let d1 = validate_dict_entry(x, d, dict_name, "Measure", OPTIONAL, since, None)?;
     if let Some(d1) = d1 {
-        validate_measure_dict(x, &d1, since)?;
+        validate_measure_dict(x, cancel, &d1, since)?;
     }
     Ok(())
 }
@@ -1169,6 +1193,7 @@ fn validate_viewport_dict(x: &mut XRefTable, d: &Dict, since: Version) -> Result
 /// `validatePageEntryVP`: an array of viewport dictionaries (null entries are skipped).
 fn validate_page_entry_vp(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     required: bool,
     since: Version,
@@ -1177,6 +1202,7 @@ fn validate_page_entry_vp(
         return Ok(());
     };
     for o in &a {
+        check_cancel(cancel)?;
         if o.is_null() {
             continue;
         }
@@ -1184,7 +1210,7 @@ fn validate_page_entry_vp(
         let Some(vp) = vp else {
             continue;
         };
-        validate_viewport_dict(x, &vp, since)?;
+        validate_viewport_dict(x, cancel, &vp, since)?;
     }
     Ok(())
 }
@@ -1224,9 +1250,14 @@ fn validate_page_entry_separation_info(
 }
 
 /// `handlePieceInfo`: the page-piece dictionary and the modification date.
-fn handle_piece_info(x: &mut XRefTable, d: &Dict, dict_name: &str) -> Result<(), Error> {
+fn handle_piece_info(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    dict_name: &str,
+) -> Result<(), Error> {
     // Relaxed validation takes version 1.0 for the page-piece dictionary.
-    validate_piece_info(x, d, dict_name, "PieceInfo", OPTIONAL, Version::V10)?;
+    validate_piece_info(x, cancel, d, dict_name, "PieceInfo", OPTIONAL, Version::V10)?;
 
     // LastModified
     validate_date_entry(x, d, dict_name, "LastModified", OPTIONAL, Version::V13)?;
@@ -1330,7 +1361,7 @@ fn validate_page_entry(
                 Some(&|f: f64| f > 0.0),
             )?;
         }
-        "VP" => validate_page_entry_vp(v.x, d, OPTIONAL, since)?,
+        "VP" => validate_page_entry_vp(v.x, v.cancel, d, OPTIONAL, since)?,
         _ => {}
     }
     Ok(())
@@ -1350,7 +1381,7 @@ fn validate_page_dict(
     }
 
     // Contents
-    validate_page_contents(v.x, d)?;
+    validate_page_contents(v.x, v.cancel, d)?;
 
     // Resources
     validate_page_resources(v, d)?;
@@ -1360,7 +1391,7 @@ fn validate_page_dict(
         .unwrap_or_default();
 
     // PieceInfo
-    handle_piece_info(v.x, d, dict_name)?;
+    handle_piece_info(v.x, v.cancel, d, dict_name)?;
 
     // AA
     action::validate_additional_actions_with_owner(
@@ -2138,13 +2169,13 @@ mod tests {
         ] {
             let mut x = table(Version::V17, vec![]);
             let mut d = dict(&[("Contents", contents)]);
-            validate_page_contents(&mut x, &mut d).expect("valid");
+            validate_page_contents(&mut x, &AtomicBool::new(false), &mut d).expect("valid");
             assert!(d.find(b"Contents").is_none());
         }
         // Content that is there stays, and a non empty string or dictionary is an error.
         let mut x = table(Version::V17, vec![(4, Object::Stream(Box::default()))]);
         let mut d = dict(&[("Contents", Object::Array(vec![r(4)]))]);
-        validate_page_contents(&mut x, &mut d).expect("valid");
+        validate_page_contents(&mut x, &AtomicBool::new(false), &mut d).expect("valid");
         assert!(d.find(b"Contents").is_some());
         for bad in [
             Object::string("x"),
@@ -2152,7 +2183,7 @@ mod tests {
             Object::Integer(1),
         ] {
             let mut d = dict(&[("Contents", bad)]);
-            assert!(validate_page_contents(&mut x, &mut d).is_err());
+            assert!(validate_page_contents(&mut x, &AtomicBool::new(false), &mut d).is_err());
         }
     }
 
@@ -2227,12 +2258,14 @@ mod tests {
             ("D", Object::Array(vec![nf("mi")])),
             ("A", Object::Array(vec![nf("sq mi")])),
         ]);
-        assert!(validate_measure_dict(&mut x, &rl, Version::V17).is_ok());
+        assert!(validate_measure_dict(&mut x, &AtomicBool::new(false), &rl, Version::V17).is_ok());
 
         // An empty number format array and a precision that is no multiple of 10.
         let mut bad = rl.clone();
         bad.set(b"X", Object::Array(vec![]));
-        assert!(validate_measure_dict(&mut x, &bad, Version::V17).is_err());
+        assert!(
+            validate_measure_dict(&mut x, &AtomicBool::new(false), &bad, Version::V17).is_err()
+        );
         let mut bad = rl.clone();
         bad.set(
             b"X",
@@ -2242,11 +2275,15 @@ mod tests {
                 ("D", Object::Integer(15)),
             ]))]),
         );
-        assert!(validate_measure_dict(&mut x, &bad, Version::V17).is_err());
+        assert!(
+            validate_measure_dict(&mut x, &AtomicBool::new(false), &bad, Version::V17).is_err()
+        );
 
         // Subtypes other than RL and GEO are not looked at.
         let other = dict(&[("Subtype", Object::name("XYZ"))]);
-        assert!(validate_measure_dict(&mut x, &other, Version::V17).is_ok());
+        assert!(
+            validate_measure_dict(&mut x, &AtomicBool::new(false), &other, Version::V17).is_ok()
+        );
 
         let gcs = Object::Dict(dict(&[
             ("Type", Object::name("GEOGCS")),
@@ -2265,11 +2302,13 @@ mod tests {
                 ]),
             ),
         ]);
-        assert!(validate_measure_dict(&mut x, &geo, Version::V17).is_ok());
+        assert!(validate_measure_dict(&mut x, &AtomicBool::new(false), &geo, Version::V17).is_ok());
 
         let mut bad = geo.clone();
         bad.set(b"LPTS", ints(&[0, 0, 1, 0, 1, 1]));
-        assert!(validate_measure_dict(&mut x, &bad, Version::V17).is_err());
+        assert!(
+            validate_measure_dict(&mut x, &AtomicBool::new(false), &bad, Version::V17).is_err()
+        );
         let mut bad = geo.clone();
         bad.set(
             b"PDU",
@@ -2279,10 +2318,14 @@ mod tests {
                 Object::name("DEG"),
             ]),
         );
-        assert!(validate_measure_dict(&mut x, &bad, Version::V17).is_err());
+        assert!(
+            validate_measure_dict(&mut x, &AtomicBool::new(false), &bad, Version::V17).is_err()
+        );
         let mut bad = geo;
         bad.set(b"GPTS", ints(&[0, 0, 1]));
-        assert!(validate_measure_dict(&mut x, &bad, Version::V17).is_err());
+        assert!(
+            validate_measure_dict(&mut x, &AtomicBool::new(false), &bad, Version::V17).is_err()
+        );
     }
 
     /// A catalog, a root `Pages` node 2 with the kids `kids`, and the given objects.
