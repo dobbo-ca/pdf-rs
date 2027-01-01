@@ -146,7 +146,8 @@ annotation, action, next action, ...). Each holds a copy of its own object, so a
 distinct objects of size M holds up to 3 x n x M, while the reserve is 3 x M. Their sum is at most
 3 times the objects on the path, which the table's parse charge already counts once, so the peak
 can exceed `max_alloc` by up to 3 times the parse charge of the objects on the longest reference
-chain a pass follows (bounded by `max_recursion_depth` per recursion family). Charging that
+chain a pass follows (bounded by `max_recursion_depth` per recursion family, and in validation by 1024
+levels over all families, `MAX_NESTED_LEVELS`). Charging that
 exactly needs per-frame `Held`s (see "Open").
 
 ## Embedded font

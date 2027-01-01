@@ -673,7 +673,7 @@ fn validate_form_field_dict_depth(
     visit: &mut FormFieldVisit,
 ) -> Result<(), Error> {
     let obj_nr = ir.num;
-    v.x.check_recursion_depth("form field tree", depth)?;
+    let _level = v.enter_level("form field tree", depth)?;
     visit
         .enter(obj_nr)
         .map_err(|e| e.context(format!("form field obj#{obj_nr}")))?;
@@ -1247,7 +1247,7 @@ fn validate_form_hierarchy_node(
     visit: &mut FormHierarchyVisit,
 ) -> Result<(), Error> {
     v.check()?;
-    v.x.check_recursion_depth("form field tree", depth)?;
+    let _level = v.enter_level("form field tree", depth)?;
     let n = visit.enter(ir)?;
     let result = validate_form_hierarchy_children(v, ir, n, depth, visit);
     visit.leave(n);

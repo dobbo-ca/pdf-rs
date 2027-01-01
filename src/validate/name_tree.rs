@@ -1209,7 +1209,7 @@ fn validate_name_tree_depth(
     depth: u64,
     visit: &mut TreeVisit,
 ) -> Result<(Vec<u8>, Vec<u8>, Option<Node>), Error> {
-    check_validation_tree(v, &format!("name tree {name}"), depth)?;
+    let _level = check_validation_tree(v, &format!("name tree {name}"), depth)?;
 
     // The node keeps a copy of its dictionary for the table's life.
     v.x.held.grow_by(dict_copy_bytes(d))?;

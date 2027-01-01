@@ -804,7 +804,7 @@ impl ColorSpaceTraversal {
         depth: u64,
     ) -> Result<(), Error> {
         v.check()?;
-        v.x.check_recursion_depth("colour-space graph", depth)?;
+        let _level = v.enter_level("colour-space graph", depth)?;
         let ancestor = self.enter(o)?;
         let r = self.validate_color_space_target(v, o, role, depth);
         self.leave(ancestor);
@@ -863,7 +863,7 @@ impl ColorSpaceTraversal {
         depth: u64,
     ) -> Result<(), Error> {
         v.check()?;
-        v.x.check_recursion_depth("colour-space graph", depth)?;
+        let _level = v.enter_level("colour-space graph", depth)?;
         let context = |e: Error| e.context(format!("{dict_name}.{entry_name}"));
         let raw = d.find(entry_name.as_bytes()).cloned();
         let Some(o) = validate_entry(v.x, d, dict_name, entry_name, required, Version::V10)
@@ -909,7 +909,7 @@ pub fn validate_color_space_array_subset(
     cs: &[&str],
 ) -> Result<(), Error> {
     v.check()?;
-    v.x.check_recursion_depth("colour-space graph", 0)?;
+    let _level = v.enter_level("colour-space graph", 0)?;
     ColorSpaceTraversal::default().validate_color_space_array_subset(v, a, cs)
 }
 

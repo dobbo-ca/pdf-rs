@@ -101,13 +101,26 @@ use self::object::{
 };
 use self::state::{PassState, RenditionPageIndex};
 use self::viewer_prefs::validate_viewer_preferences;
-use crate::error::Error;
+use crate::error::{Error, Sentinel};
 use crate::ledger::Held;
 use crate::model::deref::type_name;
 use crate::model::equal::equal_objects;
 use crate::model::{Context, Version, XRefTable};
 use crate::object::{Dict, Object, dict_copy_bytes};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The most levels that the recursions of all validators may have open together. Each family has
+/// its own depth limit ([`XRefTable::check_recursion_depth`]), but one family can nest in another
+/// (a page tree, its resources, a pattern in them, its resources), so the sum needs a limit too:
+/// a thread has a 2 MiB stack by default.
+const MAX_NESTED_LEVELS: usize = 1024;
+
+/// One open level of [`Validator::enter_level`]; it is closed when this value is dropped.
+#[must_use]
+pub struct Level {
+    _open: Rc<()>,
+}
 
 /// Go's `context.Context` for one validation pass, and the table it validates.
 pub struct Validator<'a> {
@@ -116,6 +129,8 @@ pub struct Validator<'a> {
     pub st: PassState,
     /// The charge of what the pass keeps until it ends (the rendition page caches).
     pub held: Held,
+    /// Its clones are the open levels ([`Validator::enter_level`]).
+    levels: Rc<()>,
 }
 
 impl<'a> Validator<'a> {
@@ -126,6 +141,7 @@ impl<'a> Validator<'a> {
             cancel,
             st: PassState::default(),
             held,
+            levels: Rc::new(()),
         }
     }
 
@@ -138,6 +154,26 @@ impl<'a> Validator<'a> {
             return Err(Error::Cancelled);
         }
         Ok(())
+    }
+
+    /// `CheckRecursionDepth` for the recursion `name` at `depth`, and the limit for the levels that
+    /// all recursions have open together. The level is open until the returned value is dropped.
+    ///
+    /// # Errors
+    /// [`Sentinel::MaxRecursionDepth`].
+    pub fn enter_level(&self, name: &str, depth: u64) -> Result<Level, Error> {
+        self.x.check_recursion_depth(name, depth)?;
+        let open = Rc::strong_count(&self.levels);
+        if open > MAX_NESTED_LEVELS {
+            return Err(
+                Error::Sentinel(Sentinel::MaxRecursionDepth).context(format!(
+                    "{name}: max recursion depth exceeded ({open} nested levels, limit {MAX_NESTED_LEVELS})"
+                )),
+            );
+        }
+        Ok(Level {
+            _open: Rc::clone(&self.levels),
+        })
     }
 }
 
@@ -1882,5 +1918,20 @@ mod tests {
             run(Version::V17, &spider, validate_spider_info, Version::V13),
             Ok(())
         );
+    }
+
+    /// Each family may be at its own limit, all of them together may not go over the total.
+    #[test]
+    fn open_levels_are_limited_over_all_recursions() {
+        let mut x = table(Version::V17);
+        let cancel = AtomicBool::new(false);
+        let v = Validator::new(&mut x, &cancel);
+        let open: Vec<_> = (0..MAX_NESTED_LEVELS)
+            .map(|_| v.enter_level("a", 0).unwrap())
+            .collect();
+        let e = v.enter_level("b", 0).err().unwrap();
+        assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
+        drop(open);
+        assert!(v.enter_level("b", 0).is_ok());
     }
 }

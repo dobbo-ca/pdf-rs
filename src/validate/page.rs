@@ -213,7 +213,7 @@ fn validate_entered(
     depths: GraphDepths,
 ) -> Result<(bool, Option<Dict>), Error> {
     let depth = v.st.resource_depth.saturating_add(1);
-    v.x.check_recursion_depth("resource graph", u64::try_from(depth).unwrap_or(0))?;
+    let _level = v.enter_level("resource graph", u64::try_from(depth).unwrap_or(0))?;
     if v.st
         .resources
         .as_ref()
@@ -1647,7 +1647,7 @@ fn validate_pages_dict_depth(
     visit: &mut PageTreeVisit,
 ) -> Result<(), Error> {
     v.check()?;
-    v.x.check_recursion_depth("page tree", depth)?;
+    let _level = v.enter_level("page tree", depth)?;
     visit.enter(obj_nr)?;
     let r = validate_pages_node(v, d, obj_nr, media_box, cur_page, depth, visit);
     visit.leave(obj_nr);

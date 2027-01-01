@@ -1585,7 +1585,8 @@ fn validate_irt_entry(
         return Ok(());
     };
 
-    v.x.check_recursion_depth("annotation IRT chain", depth)
+    let _level = v
+        .enter_level("annotation IRT chain", depth)
         .map_err(|e| e.context(entry_context()))?;
     irt_enter(visit, irt_obj_nr).map_err(|e| e.context(entry_context()))?;
 
@@ -2376,6 +2377,7 @@ pub fn validate_pages_annotations(
     d: &Dict,
     cur_page: i64,
 ) -> Result<i64, Error> {
+    let _level = v.enter_level("page tree", 0)?;
     let mut cur_page = cur_page;
 
     // Iterate over page tree.

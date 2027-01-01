@@ -449,7 +449,7 @@ fn validate_struct_element_dict_depth(
     depth: u64,
     visit: &mut StructureTraversal,
 ) -> Result<(), Error> {
-    check_validation_tree(v, "structure tree", depth)?;
+    let _level = check_validation_tree(v, "structure tree", depth)?;
     let owner = ref_num(raw);
     if visit.already_validated(owner, depth) {
         return Ok(());
@@ -686,7 +686,7 @@ fn structure_hierarchy_dict(
     if t.as_deref().is_some_and(|t| t != b"StructElem") {
         return Ok(());
     }
-    check_validation_tree(v, "structure tree", depth)?;
+    let _level = check_validation_tree(v, "structure tree", depth)?;
     // Relaxed: a node that belongs to two parents is digested, and its subtree is not walked
     // again.
     if n != 0 && !seen.insert(n) {

@@ -153,7 +153,8 @@ fn validate_target_dict_entry_depth(
         Ok(None) => return Ok(()),
         Ok(Some(d1)) => d1,
     };
-    v.x.check_recursion_depth("embedded target chain", depth)
+    let _level = v
+        .enter_level("embedded target chain", depth)
         .map_err(|e| e.context(context.clone()))?;
     enter_target(visit, target_obj_nr).map_err(|e| e.context(context.clone()))?;
 
@@ -1152,13 +1153,8 @@ fn validate_go_to_3d_view_action_dict(
     else {
         return Ok(());
     };
-    let raw = d.find(b"TA");
-    let ta_obj_nr = match raw {
-        Some(Object::Ref(r)) => r.num,
-        _ => owner_obj_nr,
-    };
-    annotation::validate_annotation_dict(v, &mut d1, ta_obj_nr)?;
-    store_repaired_dict(v.x, raw, &d1)?;
+    // The type is checked first (docs/go-differences.md): another annotation can hold an action
+    // of this kind too, and its chain has no depth limit.
     validate_name_entry(
         v.x,
         &d1,
@@ -1168,6 +1164,13 @@ fn validate_go_to_3d_view_action_dict(
         Version::V16,
         Some(&|s: &[u8]| s == b"3D"),
     )?;
+    let raw = d.find(b"TA");
+    let ta_obj_nr = match raw {
+        Some(Object::Ref(r)) => r.num,
+        _ => owner_obj_nr,
+    };
+    annotation::validate_annotation_dict(v, &mut d1, ta_obj_nr)?;
+    store_repaired_dict(v.x, raw, &d1)?;
 
     // V, required, the view to use: 3DViewDict or integer or text string or name
     three_d::validate_3d_view_selector(
@@ -1322,7 +1325,8 @@ pub fn validate_action_dict_object_depth(
     let obj_nr = ref_num(o);
 
     v.check()?;
-    v.x.check_recursion_depth("action chain", depth)
+    let _level = v
+        .enter_level("action chain", depth)
         .map_err(|e| e.context(context.to_string()))?;
     visit
         .enter(obj_nr)
@@ -1645,7 +1649,7 @@ fn walk_form_action_page_node(
     }
 
     // Match the page-tree validator: only Pages nodes contribute to the depth limit.
-    v.x.check_recursion_depth("form action page tree", depth)?;
+    let _level = v.enter_level("form action page tree", depth)?;
     let kids = d.find(b"Kids").cloned().unwrap_or(Object::Null);
     let kids = v.x.dereference_array(&kids)?.cloned().unwrap_or_default();
     for value in &kids {

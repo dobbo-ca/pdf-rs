@@ -1187,7 +1187,7 @@ fn validate_image_stream_dict_inner(
 ) -> Result<(), Error> {
     v.check()?;
     let depth = depth + 1;
-    v.x.check_recursion_depth("image graph", depth)?;
+    let _level = v.enter_level("image graph", depth)?;
     validate_image_stream_dict_body(v, sd, is_alternate, depth)
 }
 

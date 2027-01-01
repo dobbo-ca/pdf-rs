@@ -18,7 +18,6 @@
 //!   error is ignored in relaxed mode, so only the dereferences it makes are kept.
 //! * `xRefTable.Outlines` holds a copy of the outline dictionary.
 
-use super::Validator;
 use super::action::validate_action_dict_object;
 use super::destination::validate_destination;
 use super::media::wrap_recursion_error;
@@ -27,6 +26,7 @@ use super::object::{
     validate_integer_entry, validate_name_entry, validate_number_array_entry,
     validate_string_entry,
 };
+use super::{Level, Validator};
 use crate::error::{Error, Sentinel};
 use crate::model::{Entry, EntryObject, Version, XRefTable};
 use crate::object::{Dict, Object, Ref};
@@ -55,9 +55,9 @@ fn stored_dict_mut(x: &mut XRefTable, num: i64) -> Option<&mut Dict> {
 }
 
 /// `checkValidationTree` (numberTree.go:337): the cancel check and the recursion limit.
-fn check_validation_tree(v: &Validator<'_>, name: &str, depth: u64) -> Result<(), Error> {
+fn check_validation_tree(v: &Validator<'_>, name: &str, depth: u64) -> Result<Level, Error> {
     v.check()?;
-    v.x.check_recursion_depth(name, depth)
+    v.enter_level(name, depth)
 }
 
 /// `validateOutlineItemDictTitle`: relaxed validation also takes a name.
@@ -281,7 +281,7 @@ fn validate_outline_tree_depth(
     seen: &mut BTreeSet<i64>,
     depth: u64,
 ) -> Result<(i64, i64), Error> {
-    check_validation_tree(v, "outline tree", depth)?;
+    let _level = check_validation_tree(v, "outline tree", depth)?;
 
     let mut total = 0;
     let mut visible = 0;

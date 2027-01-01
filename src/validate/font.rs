@@ -813,7 +813,7 @@ impl CMapTraversal {
                 return Ok(());
             }
         };
-        v.x.check_recursion_depth("CMap chain", depth)?;
+        let _level = v.enter_level("CMap chain", depth)?;
 
         let c_map_obj_nr = match &raw {
             Object::Ref(r) => r.num,

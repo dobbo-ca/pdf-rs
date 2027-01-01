@@ -62,6 +62,9 @@ to match yet.
 - `max_recursion_depth` above 256 (`config::MAX_RECURSION_DEPTH_CEILING`, the parser's `MAX_NESTING`) acts as 256,
   because the native recursions (page tree, outlines, number trees, forms, optimize, write) share a fixed stack
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
+- Validation also limits the levels that all its recursions have open together to 1024
+  (`MAX_NESTED_LEVELS`), with the same error: one kind of graph can nest in another (a page tree, its
+  resources, a form in them, its annotations' actions), each within its own limit.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 
@@ -95,6 +98,13 @@ tables and decode, baseline and progressive scans, restarts, IDCT, colour conver
 calls jpeg-rs to decode. CMYK and Adobe YCCK JPEGs, and Go's non-standard ("flex") sampling
 factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` text and classes
 `jpeg/format`/`jpeg/unsupported`; none of them is a known gap.
+
+## Validation
+
+- **`GoTo3DView` target.** The action checks that its target annotation (`TA`) is a 3D annotation
+  before it validates that annotation, not after. In Go the target can be the widget that holds the
+  action, which overflows the stack. A valid file gives the same result; an invalid one can name
+  another entry in its error.
 
 ## Fonts
 
