@@ -62,6 +62,8 @@ to match yet.
 - `max_recursion_depth` above 256 (`config::MAX_RECURSION_DEPTH_CEILING`, the parser's `MAX_NESTING`) acts as 256,
   because the native recursions (page tree, outlines, number trees, forms, optimize, write) share a fixed stack
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
+- A document that holds object 9223372036854775807 (or one before it) has no number for a new object:
+  adding one is `Error::XRefObjectRange`. Go wraps to a negative object number.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 
