@@ -21,10 +21,11 @@
 use super::state::PassState;
 use crate::env::GoTime;
 use crate::error::{Error, Sentinel};
+use crate::ledger::Mem;
 use crate::model::deref::type_name;
 use crate::model::{Entry, EntryObject, Version, XRefTable};
 use crate::object::date::date_time;
-use crate::object::text::{hex_literal_to_string, string_literal_to_string, string_or_hex_literal};
+use crate::object::text::{string_or_hex_literal, string_or_hex_literal_charged};
 use crate::object::{Array, Dict, Object, Ref, StreamDict};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -590,10 +591,14 @@ pub fn validate_stream_dict_entry(
 }
 
 /// `decodeString`: the text of a string or hex literal.
-fn decode_string(o: &Object, dict_name: &str, entry_name: &str) -> Result<String, Error> {
+fn decode_string(
+    mem: &Mem,
+    o: &Object,
+    dict_name: &str,
+    entry_name: &str,
+) -> Result<String, Error> {
     match o {
-        Object::String(s) => string_literal_to_string(s),
-        Object::Hex(h) => hex_literal_to_string(h),
+        Object::String(_) | Object::Hex(_) => string_or_hex_literal_charged(mem, o),
         other => Err(invalid_type(dict_name, entry_name, other)),
     }
 }
@@ -615,7 +620,7 @@ pub fn validate_string_entry(
     let Some(o) = resolve_entry(x, d, dict_name, entry_name, required, since)? else {
         return Ok(None);
     };
-    let s = decode_string(&o, dict_name, entry_name)?;
+    let s = decode_string(x.mem(), &o, dict_name, entry_name)?;
     if let Some(f) = validate
         && (required || !s.is_empty())
         && !f(&s)

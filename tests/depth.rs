@@ -127,9 +127,20 @@ fn a_3d_view_action_on_its_own_annotation_is_an_error() {
     assert!(validate(pdf_of(&objects), Limits::default()).is_err());
 }
 
-/// One acyclic path through `n` levels of each of eight graphs that validation walks with a depth
-/// count of their own. Each object refers to the next one.
-fn nested_graphs_pdf(n: usize) -> Vec<u8> {
+/// One acyclic path through eight graphs that validation walks with a depth count of their own, with
+/// the given levels of each: page tree, annotation replies, actions, renditions, media clips, forms,
+/// colour spaces and functions. Each object refers to the next one.
+fn nested_graphs_pdf(levels: [usize; 8]) -> Vec<u8> {
+    let [
+        pages,
+        replies,
+        actions,
+        renditions,
+        clips,
+        forms,
+        spaces,
+        functions,
+    ] = levels;
     let stream = |d: &str| format!("<< {d} /Length 1 >>\nstream\n \nendstream");
     let form = |d: &str| {
         stream(&format!(
@@ -137,7 +148,7 @@ fn nested_graphs_pdf(n: usize) -> Vec<u8> {
         ))
     };
     let mut o = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
-    for _ in 0..n {
+    for _ in 0..pages {
         let (parent, next) = (o.len(), o.len() + 2);
         let parent = if parent == 1 {
             String::new()
@@ -158,19 +169,21 @@ fn nested_graphs_pdf(n: usize) -> Vec<u8> {
             o.push(f(&next));
         }
     };
-    push(n, &|r| {
+    push(replies, &|r| {
         format!("<< /Subtype /Text /Rect [0 0 1 1] /IRT {r} >>")
     });
     push(1, &|r| {
         format!("<< /Subtype /Widget /Rect [0 0 1 1] /A {r} >>")
     });
-    push(n, &|r| format!("<< /S /Named /N /NextPage /Next {r} >>"));
+    push(actions, &|r| {
+        format!("<< /S /Named /N /NextPage /Next {r} >>")
+    });
     push(1, &|r| format!("<< /S /Rendition /JS (x) /R {r} >>"));
-    push(n, &|r| format!("<< /S /SR /R [{r}] >>"));
+    push(renditions, &|r| format!("<< /S /SR /R [{r}] >>"));
     push(1, &|r| format!("<< /S /MR /C {r} >>"));
-    push(n, &|r| format!("<< /S /MCS /D {r} >>"));
+    push(clips, &|r| format!("<< /S /MCS /D {r} >>"));
     push(1, &|r| format!("<< /S /MCD /D {r} >>"));
-    push(n, &|r| {
+    push(forms, &|r| {
         form(&format!(
             "/ExtGState << /G << /SMask << /S /Alpha /G {r} >> >> >>"
         ))
@@ -178,11 +191,13 @@ fn nested_graphs_pdf(n: usize) -> Vec<u8> {
     push(1, &|r| {
         form(&format!("/ColorSpace << /C [/ICCBased {r}] >>"))
     });
-    push(n, &|r| stream(&format!("/N 1 /Alternate [/ICCBased {r}]")));
+    push(spaces, &|r| {
+        stream(&format!("/N 1 /Alternate [/ICCBased {r}]"))
+    });
     push(1, &|r| {
         stream(&format!("/N 1 /Alternate [/Separation /X /DeviceGray {r}]"))
     });
-    push(n, &|r| {
+    push(functions, &|r| {
         format!("<< /FunctionType 3 /Domain [0 1] /Functions [{r}] /Bounds [] /Encode [0 1] >>")
     });
     push(1, &|_| {
@@ -195,15 +210,19 @@ fn nested_graphs_pdf(n: usize) -> Vec<u8> {
 #[test]
 fn graphs_nested_in_each_other_at_the_ceiling() {
     // At the default limit the whole path is validated.
-    if let Err(e) = validate(nested_graphs_pdf(90), Limits::default()) {
+    if let Err(e) = validate(nested_graphs_pdf([98; 8]), Limits::default()) {
         panic!("at the default limit: {e}");
     }
-    // At the ceiling the path is accepted or refused, but the stack does not overflow.
+    // At the ceiling the path is refused before the stack overflows, also when it is made of the
+    // graphs with the largest frames.
     let limits = Limits {
         max_recursion_depth: u64::MAX,
         ..Limits::default()
     };
-    if let Err(e) = validate(nested_graphs_pdf(240), limits) {
-        assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
+    for levels in [[240; 8], [250, 0, 0, 0, 0, 250, 250, 250]] {
+        match validate(nested_graphs_pdf(levels), limits) {
+            Err(e) => assert!(e.is(Sentinel::MaxRecursionDepth), "{levels:?}: {e}"),
+            Ok(()) => panic!("{levels:?} was accepted"),
+        }
     }
 }

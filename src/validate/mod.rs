@@ -107,19 +107,41 @@ use crate::model::deref::type_name;
 use crate::model::equal::equal_objects;
 use crate::model::{Context, Version, XRefTable};
 use crate::object::{Dict, Object, dict_copy_bytes};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The most levels that the recursions of all validators may have open together. Each family has
-/// its own depth limit ([`XRefTable::check_recursion_depth`]), but one family can nest in another
-/// (a page tree, its resources, a pattern in them, its resources), so the sum needs a limit too:
-/// a thread has a 2 MiB stack by default.
-const MAX_NESTED_LEVELS: usize = 1024;
+/// The stack that the recursions of all validators may use together, in bytes by [`level_stack`].
+/// Each family has its own depth limit ([`XRefTable::check_recursion_depth`]), but one family can
+/// nest in another (a page tree, its resources, a pattern in them, its resources), so the sum needs a
+/// limit too: a thread has a 2 MiB stack by default. All families that can nest in each other fit
+/// in it at the default depth limit (100). The rest of the 2 MiB is for what runs below the deepest
+/// level, such as the parse of an object from an object stream at the depth ceiling (about 250 KiB).
+const MAX_NESTED_STACK: usize = 1568 << 10;
+
+/// The stack between two levels of the recursion `name`: the most measured on x86_64 at `opt-level`
+/// 1, rounded up. It is a constant, so a file gives the same result on every platform.
+fn level_stack(name: &str) -> usize {
+    match name {
+        "resource graph" => 3840,
+        "page tree" => 2304,
+        "MediaClip chain" | "Pattern graph" | "structure tree" => 1280,
+        _ if name.starts_with("name tree") => 1792,
+        _ => 1024,
+    }
+}
 
 /// One open level of [`Validator::enter_level`]; it is closed when this value is dropped.
 #[must_use]
 pub struct Level {
-    _open: Rc<()>,
+    open: Rc<Cell<usize>>,
+    stack: usize,
+}
+
+impl Drop for Level {
+    fn drop(&mut self) {
+        self.open.set(self.open.get().saturating_sub(self.stack));
+    }
 }
 
 /// Go's `context.Context` for one validation pass, and the table it validates.
@@ -129,8 +151,8 @@ pub struct Validator<'a> {
     pub st: PassState,
     /// The charge of what the pass keeps until it ends (the rendition page caches).
     pub held: Held,
-    /// Its clones are the open levels ([`Validator::enter_level`]).
-    levels: Rc<()>,
+    /// The stack of the open levels ([`Validator::enter_level`]).
+    levels: Rc<Cell<usize>>,
 }
 
 impl<'a> Validator<'a> {
@@ -141,7 +163,7 @@ impl<'a> Validator<'a> {
             cancel,
             st: PassState::default(),
             held,
-            levels: Rc::new(()),
+            levels: Rc::default(),
         }
     }
 
@@ -160,16 +182,21 @@ impl<'a> Validator<'a> {
     /// [`Sentinel::MaxRecursionDepth`].
     pub fn enter_level(&self, name: &str, depth: u64) -> Result<Level, Error> {
         self.x.check_recursion_depth(name, depth)?;
-        let open = Rc::strong_count(&self.levels);
-        if open > MAX_NESTED_LEVELS {
+        let stack = level_stack(name);
+        let open = self.levels.get().saturating_add(stack);
+        if open > MAX_NESTED_STACK {
             return Err(
                 Error::Sentinel(Sentinel::MaxRecursionDepth).context(format!(
-                    "{name}: max recursion depth exceeded ({open} nested levels, limit {MAX_NESTED_LEVELS})"
+                    "{name}: max recursion depth exceeded ({} KiB of nested levels, limit {} KiB)",
+                    open >> 10,
+                    MAX_NESTED_STACK >> 10
                 )),
             );
         }
+        self.levels.set(open);
         Ok(Level {
-            _open: Rc::clone(&self.levels),
+            open: Rc::clone(&self.levels),
+            stack,
         })
     }
 }
@@ -526,8 +553,7 @@ fn validate_names(
             continue;
         }
 
-        let (_, _, tree) =
-            name_tree::validate_name_tree(v, &tree_name, &tree_dict, true, Some(value))?;
+        let tree = name_tree::validate_name_tree(v, &tree_name, &tree_dict, true, Some(value))?;
 
         if let Some(tree) = tree
             && !tree.kmin.is_empty()
@@ -1973,7 +1999,7 @@ mod tests {
         let mut x = table(Version::V17);
         let cancel = AtomicBool::new(false);
         let v = Validator::new(&mut x, &cancel);
-        let open: Vec<_> = (0..MAX_NESTED_LEVELS)
+        let open: Vec<_> = (0..MAX_NESTED_STACK / level_stack("a"))
             .map(|_| v.enter_level("a", 0).unwrap())
             .collect();
         let e = v.enter_level("b", 0).err().unwrap();

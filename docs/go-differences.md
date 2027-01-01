@@ -62,9 +62,10 @@ to match yet.
 - `max_recursion_depth` above 256 (`config::MAX_RECURSION_DEPTH_CEILING`, the parser's `MAX_NESTING`) acts as 256,
   because the native recursions (page tree, outlines, number trees, forms, optimize, write) share a fixed stack
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
-- Validation also limits the levels that all its recursions have open together to 1024
-  (`MAX_NESTED_LEVELS`), with the same error: one kind of graph can nest in another (a page tree, its
-  resources, a form in them, its annotations' actions), each within its own limit.
+- Validation also limits the stack of the levels that all its recursions have open together
+  (`MAX_NESTED_STACK`, 1568 KiB at a fixed cost per level of 1 to 3.75 KiB), with the same error: one
+  kind of graph can nest in another (a page tree, its resources, a form in them, its annotations'
+  actions), each within its own limit. At the default depth limit the graphs that can nest stay below it.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 

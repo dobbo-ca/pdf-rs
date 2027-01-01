@@ -1912,7 +1912,11 @@ fn validate_annotation_dict_general_part1(
     let _ = validate_rect_entry_repair(x, d, dict_name, "Rect", REQUIRED, Version::V10);
 
     // Contents, optional, text string
-    if validate_string_entry(x, d, dict_name, "Contents", OPTIONAL, Version::V10, None).is_err() {
+    let r = validate_string_entry(x, d, dict_name, "Contents", OPTIONAL, Version::V10, None);
+    if let Err(e) = r {
+        if e.is_fatal() {
+            return Err(e);
+        }
         let i = validate_integer_entry(x, d, dict_name, "Contents", OPTIONAL, Version::V10, None)?;
         if let Some(i) = i {
             // Repair

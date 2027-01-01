@@ -146,8 +146,8 @@ annotation, action, next action, ...). Each holds a copy of its own object, so a
 distinct objects of size M holds up to 3 x n x M, while the reserve is 3 x M. Their sum is at most
 3 times the objects on the path, which the table's parse charge already counts once, so the peak
 can exceed `max_alloc` by up to 3 times the parse charge of the objects on the longest reference
-chain a pass follows (bounded by `max_recursion_depth` per recursion family, and in validation by 1024
-levels over all families, `MAX_NESTED_LEVELS`). Charging that
+chain a pass follows (bounded by `max_recursion_depth` per recursion family, and in validation by the
+stack of the levels over all families, `MAX_NESTED_STACK`). Charging that
 exactly needs per-frame `Held`s (see "Open").
 
 ## Embedded font
@@ -224,14 +224,16 @@ Each row gets one decision:
 | model/resources.rs:625-633 | the consolidated resources that each page stores | **fixed**: the frame's charge moves to the table's `Held` |
 | model/resources.rs:257, :277, :298, :384, :462-510, :535-539, :708 | content and resource lookups; the merge of one node's resources; the cut of one sub dictionary; `DeleteObject`'s walk copy | r (model/xref.rs:997; the merge is also charged with its frame, see above) |
 | model/resources.rs:357 | combined page content | b |
-| model/names.rs:95-120, :198-223 | name tree entries; the tree written back as dictionaries | b (entries: the 4 times the array of validate/name_tree.rs:1115) / **fixed** (write-back, to the table's `Held`: the new `/Names` object, `ENTRY_BYTES` (model/names.rs:142); the hex `/Limits` (:200); the hex keys and value copies of a leaf's `/Names` (:213); `ENTRY_BYTES` and the dictionary of each new kid object (:228); the root copy registered in `/Names` (:243)) |
+| validate/name_tree.rs:1075; model/names.rs:154-222 | name tree entries; the tree written back as dictionaries | b (entries: validate/name_tree.rs:1066 and :1120) / **fixed** (write-back, to the table's `Held`: the new `/Names` object, `ENTRY_BYTES` (model/names.rs:115); the hex `/Limits` (:172); the hex keys and value copies of a leaf's `/Names` (:186); `ENTRY_BYTES` and the dictionary of each new kid object (:200); the root copy registered in `/Names` (:216)) |
 | model/xref.rs:767, :784 | stream dictionary copies returned to the decoder | r (model/xref.rs:997, in a pass; t outside one); buffers shared |
 | model/xref.rs:428, :465, :481, :955 | table inserts | b (`ENTRY_BYTES`, and the object's parse charge) |
-| validate/name_tree.rs:1097 | the `/Names` value copy (a direct array) | **fixed**: charged before the clone |
-| validate/name_tree.rs:1108 | the working copy of the `/Names` array and the copy that is stored back | **fixed**: twice the array, before the clone |
-| validate/name_tree.rs:1115 (and :1119 `nd.set`, :1079 `append_to_names`) | the array copy the node keeps, its entries (decoded and raw key, value) and their `Vec` | **fixed**: 4 times the array, to the table's `Held`, since the tree lives in `x.names` |
-| validate/name_tree.rs:1254 `Node::new(d.clone())` | the node's dictionary, kept in `x.names` | **fixed**: to the table's `Held` |
-| validate/name_tree.rs:1059 | a key that is a reference: the string takes its place in the stored array, in its object, in the node's copy and in the entry | **fixed**: 6 times the string, to the table's `Held`, before the first clone |
+| validate/name_tree.rs:1102 | the `/Names` value copy (a direct array) | **fixed**: charged before the clone |
+| validate/name_tree.rs:1113 | the working copy of the `/Names` array and the copy that is stored back | **fixed**: twice the array, before the clone |
+| validate/name_tree.rs:1120 (and :1124 `nd.set`, :1075 `names.push`) | the array copy the node keeps, its entries' values and their `Vec` | **fixed**: 4 times the array, to the table's `Held`, since the tree lives in `x.names` |
+| validate/name_tree.rs:1253 `Node::new(d.clone())` | the node's dictionary, kept in `x.names` | **fixed**: to the table's `Held` |
+| validate/name_tree.rs:1060 | a key that is a reference: the string takes its place in the stored array, in its object and in the node's copy | **fixed**: 3 times the string, to the table's `Held`, before the first clone |
+| validate/name_tree.rs:1066, :1083, :1187 | the key as text (up to 3 bytes per byte) and as bytes in each entry; the first and last key of each node, a leaf or not | **fixed**: their real size, to the table's `Held`. The conversion is charged before it, see object/text.rs |
+| object/text.rs `string_or_hex_literal_charged`, behind `dereference_string_or_hex_literal`, `validate_string_entry` and the name tree keys | the unescaped bytes and the text of one string, while it is converted | **fixed**: its length, and 1 or 3 times its bytes (3 if one is not ASCII), before the text is made |
 | validate/form.rs:1056 `WidgetIndex` | the references, appearances and rectangles of the widget annotations, for the match of form fields | **fixed**: each set and map slot twice and the text of the rectangle, to a `Held` of its own, released when the match ends |
 | validate/xobject.rs:1268 `images_validated` | the image streams that validated in this pass | **fixed**: 48 bytes each, to the pass's `Validator::held` |
 | validate/object.rs:96 (`resolve_entry`, behind every `validate_*_entry`), :969, :1033, :1106, :1125, and the `dereference_*(..)?.cloned()` / `d.find(..).cloned()` copies: name_tree.rs 38 more sites, form.rs 34, action.rs 23, struct_tree.rs 21, page.rs 21, mod.rs 21, font.rs 16, file_spec.rs 16, annotation.rs 16, xobject.rs 11, media.rs 11, colorspace.rs 10, shading.rs 9, outline.rs 9, optional_content.rs 8, extgstate.rs 8, destination.rs 7, xmp.rs 6, three_d.rs 6, thread.rs 5, number_tree.rs 4, metadata.rs 4, pattern.rs 3, property.rs 2, info.rs 1, function.rs 1 | validation's per-frame copies of the object or entry being validated | r (validate/mod.rs:212), except validate/page.rs:1490, :1821-1839 (the page root and `Kids`), which are b as well |

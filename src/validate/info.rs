@@ -33,8 +33,11 @@ fn is_one_of(s: &[u8], set: &[&str]) -> bool {
 
 /// `validateInfoDictDate`: the date as `DateString`. Relaxed validation repairs a date that is
 /// no date to the empty string.
-fn validate_info_dict_date(x: &mut XRefTable, o: &Object) -> String {
-    validate_date_object(x, o, Version::V10).unwrap_or_default()
+fn validate_info_dict_date(x: &mut XRefTable, o: &Object) -> Result<String, Error> {
+    match validate_date_object(x, o, Version::V10) {
+        Err(e) if !e.is_fatal() => Ok(String::new()),
+        r => r,
+    }
 }
 
 /// `validateInfoDictTrapped`.
@@ -72,6 +75,7 @@ fn validate_info_dict_trapped(x: &mut XRefTable, o: &Object) -> Result<(), Error
 /// `handleProperties`: a custom entry of the info dictionary is a property of the document.
 fn handle_properties(x: &mut XRefTable, key: &[u8], val: &Object) -> Result<(), Error> {
     match x.dereference_string_or_hex_literal(val, Version::V10, None) {
+        Err(e) if e.is_fatal() => Err(e),
         Err(_) => {
             // Relaxed: any other value is ignored, if it resolves.
             x.dereference(val).map_err(|e| e.context("dereference"))?;
@@ -100,8 +104,8 @@ fn validate_keywords(x: &mut XRefTable, v: &Object) -> Result<(), Error> {
             return Err(e.context("dereference string or hex literal"));
         }
     };
-    add_keywords(x, &s)?;
     x.held.grow_by(s.len() as u64)?;
+    add_keywords(x, &s)?;
     x.keywords = s;
     Ok(())
 }
@@ -155,12 +159,12 @@ fn validate_doc_info_dict_entry(x: &mut XRefTable, k: &[u8], v: &Object) -> Resu
         }
         // date, optional
         b"CreationDate" => {
-            x.creation_date = validate_info_dict_date(x, v);
+            x.creation_date = validate_info_dict_date(x, v)?;
             None
         }
         // date, required if PieceInfo is present in document catalog.
         b"ModDate" => {
-            x.mod_date = validate_info_dict_date(x, v);
+            x.mod_date = validate_info_dict_date(x, v)?;
             None
         }
         // name, optional, since V1.3
@@ -506,5 +510,22 @@ mod tests {
         let mut v = super::super::Validator::new(&mut x, &cancel);
         super::super::fix_info_dict(&mut v, &mut root).expect("fix");
         assert_eq!(v.x.info, None);
+    }
+
+    /// Relaxed validation ignores a value it cannot read, but not one the ledger refuses.
+    #[test]
+    fn a_text_over_max_alloc_is_an_error() {
+        for key in ["Foo", "Title", "Keywords", "CreationDate"] {
+            let mut x = XRefTable::new(Config {
+                limits: crate::config::Limits {
+                    max_alloc: 100,
+                    ..Default::default()
+                },
+                ..Config::default()
+            });
+            let info = Object::Dict(dict(&[(key, string(&"x".repeat(60)))]));
+            let e = validate_document_info_dict(&mut x, &AtomicBool::new(false), &info);
+            assert!(e.is_err_and(|e| e.is_fatal()), "{key}");
+        }
     }
 }

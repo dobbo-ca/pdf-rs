@@ -66,7 +66,11 @@ fn validate_outline_item_dict_title(
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
-    if validate_string_entry(x, d, dict_name, "Title", REQUIRED, Version::V10, None).is_err() {
+    let r = validate_string_entry(x, d, dict_name, "Title", REQUIRED, Version::V10, None);
+    if let Err(e) = r {
+        if e.is_fatal() {
+            return Err(e);
+        }
         validate_name_entry(x, d, dict_name, "Title", REQUIRED, Version::V10, None)?;
     }
     Ok(())

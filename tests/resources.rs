@@ -400,6 +400,26 @@ fn shared_key_name_tree_pdf(n: usize, len: usize) -> Vec<u8> {
     )
 }
 
+/// A PDF whose `/Dests` name tree has `n` leaves of one key each, every leaf under a node of its own. The
+/// keys are references to one string of `len` bytes that each become 3 bytes of text.
+fn shared_key_leaves_pdf(n: usize, len: usize) -> Vec<u8> {
+    let kids: String = (0..n).map(|i| format!("{} 0 R ", 2 * i + 4)).collect();
+    let mut key = b"(".to_vec();
+    key.resize(len + 1, 0x80);
+    key.push(b')');
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Kids [{kids}] >> >> >>")
+            .into_bytes(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        key,
+    ];
+    for i in 0..n {
+        objects.push(format!("<< /Kids [{} 0 R] /Limits [(a) (b)] >>", 2 * i + 5).into_bytes());
+        objects.push(b"<< /Names [3 0 R null] /Limits [(a) (b)] >>".to_vec());
+    }
+    classic_pdf(&objects, "")
+}
+
 /// A page tree root whose `/Resources` hold `n` entries (under `/Encoding`, which validation
 /// keeps and does not check) and `pages` pages without content: the optimizer copies the
 /// inherited resources into every page.
@@ -620,10 +640,10 @@ fn shared_forms_pdf(forms: usize, pages: usize) -> Vec<u8> {
     classic_pdf(&objects, "")
 }
 
-/// An info dictionary whose text entries all refer to one string of `n` bytes.
-fn info_strings_pdf(n: usize) -> Vec<u8> {
+/// An info dictionary whose text entries all refer to one string of `n` times the byte `b`.
+fn info_strings_pdf(n: usize, b: u8) -> Vec<u8> {
     let mut text = b"(".to_vec();
-    text.resize(n + 1, 0xe9);
+    text.resize(n + 1, b);
     text.push(b')');
     classic_pdf(
         &[
@@ -631,7 +651,7 @@ fn info_strings_pdf(n: usize) -> Vec<u8> {
             b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_vec(),
             b"<< /Title 5 0 R /Author 5 0 R /Subject 5 0 R /Creator 5 0 R /Producer 5 0 R \
-               /Keywords 5 0 R >>"
+               /Keywords 5 0 R /Foo 5 0 R >>"
                 .to_vec(),
             text,
         ],
@@ -765,6 +785,19 @@ fn heap_peak_stays_within_max_alloc_plus_slack() {
         &shared_key_name_tree_pdf(100, 1_000_000),
         64 << 20,
     );
+    // The same with a leaf for each reference, whose text is 3 times as long: each leaf and the node
+    // above it keep a first and a last key too.
+    let leaves = shared_key_leaves_pdf(100, 1_000_000);
+    for max_alloc in [64 << 20, 256 << 20, 1 << 30] {
+        check(
+            "name tree leaves with a shared key",
+            "read_and_validate",
+            op_read_and_validate,
+            &leaves,
+            max_alloc,
+        );
+    }
+    drop(leaves);
     // Validation's working copies of a catalog of 400,000 entries (about 50 MB), at a limit just
     // above the read's peak: the working-copy reserve refuses them before they are made.
     let catalog = big_catalog_dict_pdf(400_000);
@@ -838,13 +871,21 @@ fn heap_peak_stays_within_max_alloc_plus_slack() {
     );
     // The title, author, subject, creator, producer and keywords: one string of 10 MB, which the
     // table keeps as a text of its own for each.
-    check(
-        "info strings",
-        "read_and_validate",
-        op_read_and_validate,
-        &info_strings_pdf(10_000_000),
-        64 << 20,
-    );
+    // Each byte of the string becomes 2 or 3 bytes of text.
+    for (b, max_alloc) in [
+        (0xe9, 64 << 20),
+        (0xe9, 96 << 20),
+        (0x80, 128 << 20),
+        (0x80, 256 << 20),
+    ] {
+        check(
+            "info strings",
+            "read_and_validate",
+            op_read_and_validate,
+            &info_strings_pdf(10_000_000, b),
+            max_alloc,
+        );
+    }
     // Two documents on one shared ledger of `max` bytes: each alone fits, both do not, so the
     // second read fails and the heap of both stays within `max`.
     let doc = huge_array_pdf(200_000);
