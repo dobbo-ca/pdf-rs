@@ -228,13 +228,18 @@ impl WriteContext {
 // -------------------------------------------------------------------------------------------------
 // The free list
 
-/// `UndeleteObject`: ensures an object is not recorded in the free list (e.g. after an indirect
-/// reference to a free object in the original file).
+/// `UndeleteObject`, for all the objects that were written: ensures they are not recorded in the
+/// free list (e.g. after an indirect reference to a free object in the original file). Go walks the
+/// list for each null object it writes; nothing reads the list before they are all written.
 ///
 /// # Errors
 /// The errors of `XRefTable::free`; [`Error::Panic`] where Go dereferences a nil offset;
-/// [`Error::Corrupt`] for a free list that runs in a circle.
-fn undelete_object(x: &mut XRefTable, obj_nr: i64) -> Result<(), Error> {
+/// [`Error::Corrupt`] for a free list that runs in a circle; [`Error::Cancelled`].
+fn undelete_objects(
+    x: &mut XRefTable,
+    written: &BTreeMap<i64, i64>,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
     if x.free(0)?.is_none() {
         return Err(nil("nil free list head"));
     }
@@ -242,6 +247,7 @@ fn undelete_object(x: &mut XRefTable, obj_nr: i64) -> Result<(), Error> {
     let mut f = 0;
     // The list can not be longer than the table; a longer walk is a circle (Go loops for ever).
     for _ in 0..=x.table.len() {
+        check(cancel)?;
         let next = x
             .table
             .get(&f)
@@ -254,24 +260,24 @@ fn undelete_object(x: &mut XRefTable, obj_nr: i64) -> Result<(), Error> {
         let Some(entry) = x.free(next)? else {
             return Err(nil("nil free list entry"));
         };
-        if next == obj_nr {
-            let after = entry.offset.ok_or_else(|| nil("nil free list offset"))?;
-            let generation = entry
-                .generation
-                .ok_or_else(|| nil("nil free list generation"))?;
-            if let Some(prev) = x.table.get_mut(&f) {
-                prev.offset = Some(after);
-            }
-            if let Some(e) = x.table.get_mut(&next) {
-                e.offset = None;
-                if generation > 0 {
-                    e.generation = Some(generation - 1);
-                }
-                e.free = false;
-            }
-            return Ok(());
+        if !written.contains_key(&next) {
+            f = next;
+            continue;
         }
-        f = next;
+        let after = entry.offset.ok_or_else(|| nil("nil free list offset"))?;
+        let generation = entry
+            .generation
+            .ok_or_else(|| nil("nil free list generation"))?;
+        if let Some(prev) = x.table.get_mut(&f) {
+            prev.offset = Some(after);
+        }
+        if let Some(e) = x.table.get_mut(&next) {
+            e.offset = None;
+            if generation > 0 {
+                e.generation = Some(generation - 1);
+            }
+            e.free = false;
+        }
     }
     Err(Error::Corrupt("free list is circular".into()))
 }
@@ -429,7 +435,9 @@ fn write_objects(
     write_document_info_dict(ctx, w, cancel)?;
     // Write the off-spec additional streams as declared in the PDF trailer.
     write_additional_streams(cancel)?;
-    write_encrypt_dict(ctx, w)
+    write_encrypt_dict(ctx, w)?;
+    // Ensure no written object has an entry in the free list.
+    undelete_objects(&mut ctx.xref, &w.table, cancel)
 }
 
 // -------------------------------------------------------------------------------------------------

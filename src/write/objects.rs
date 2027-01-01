@@ -20,7 +20,7 @@
 //! * The stats counters and the signature offsets that Go records (`BinaryTotalSize`,
 //!   `OffsetSigByteRange`, `OffsetSigContents`) are not kept: nothing reads them.
 
-use super::{WriteContext, check, reserve_charged, undelete_object};
+use super::{WriteContext, check, reserve_charged};
 use crate::crypto::{encrypt_deep_object, encrypt_stream, stream_crypt_method, strings_encrypted};
 use crate::error::Error;
 use crate::ledger::Held;
@@ -553,16 +553,14 @@ pub(super) fn write_stream_dict_object(
 // The walk
 
 /// `writeNullObject`: an indirect reference to nil is a corner case; it is still an object that
-/// is written.
+/// is written. `undelete_objects` takes it off the free list when all objects are written.
 fn write_null_object(
     ctx: &mut Context,
     w: &mut WriteContext,
     obj_nr: i64,
     gen_nr: i64,
 ) -> Result<(), Error> {
-    write_object(ctx, w, obj_nr, gen_nr, b"null")?;
-    // Ensure no entry in the free list.
-    undelete_object(&mut ctx.xref, obj_nr)
+    write_object(ctx, w, obj_nr, gen_nr, b"null")
 }
 
 /// What `writingAnnotationEntry` and `checkWrittenAnnotation` read of a dictionary: its raw

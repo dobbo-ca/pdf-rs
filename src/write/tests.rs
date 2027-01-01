@@ -550,18 +550,18 @@ fn undelete_takes_an_object_off_the_free_list() {
     x.table.insert(3, free(5, 2));
     x.table.insert(5, free(0, 1));
 
-    undelete_object(x, 3).unwrap();
+    undelete_objects(x, &BTreeMap::from([(3, 15)]), &no_cancel()).unwrap();
     assert_eq!(x.table[&0].offset, Some(5));
     let e = &x.table[&3];
     assert!(!e.free && e.offset.is_none());
     assert_eq!(e.generation, Some(1));
 
     // An object that is not on the list stays as it is.
-    undelete_object(x, 9).unwrap();
+    undelete_objects(x, &BTreeMap::from([(9, 15)]), &no_cancel()).unwrap();
     assert_eq!(x.table[&0].offset, Some(5));
 
     // The last object of the list.
-    undelete_object(x, 5).unwrap();
+    undelete_objects(x, &BTreeMap::from([(5, 15)]), &no_cancel()).unwrap();
     assert_eq!(x.table[&0].offset, Some(0));
     assert_eq!(x.table[&5].generation, Some(0));
 }
@@ -573,7 +573,7 @@ fn undelete_gives_up_on_a_circular_free_list() {
     x.table.insert(0, Entry::free_head());
     x.table.get_mut(&0).unwrap().offset = Some(3);
     x.table.insert(3, free(3, 0));
-    let err = undelete_object(x, 9).unwrap_err();
+    let err = undelete_objects(x, &BTreeMap::from([(9, 15)]), &no_cancel()).unwrap_err();
     assert_eq!(err, Error::Corrupt("free list is circular".into()));
 }
 
@@ -591,6 +591,34 @@ fn a_null_object_is_written_and_undeleted() {
     let e = &ctx.xref.table[&6];
     assert!(!e.free);
     assert_eq!(ctx.xref.table[&0].offset, Some(0));
+}
+
+// References to objects that do not exist, beside many free objects: the free list is walked once,
+// not once for each of them.
+#[test]
+fn null_objects_walk_the_free_list_once() {
+    let n = 20_000;
+    let mut ctx = base_doc();
+    // 10..10 + n are free, 10 + n.. are not in the table; the last two free ones are referred to.
+    for i in 10..10 + n {
+        let next = if i + 1 < 10 + n { i + 1 } else { 0 };
+        ctx.xref.table.insert(i, free(next, 1));
+    }
+    ctx.xref.table.get_mut(&0).unwrap().offset = Some(10);
+    ctx.xref.size = Some(10 + n);
+    let refs = (8 + n..10 + 2 * n).map(rf).collect();
+    ctx.xref
+        .catalog_mut()
+        .unwrap()
+        .set(b"AF", Object::Array(refs));
+    let mut w = writer(&ctx);
+    let start = std::time::Instant::now();
+    write_objects(&mut ctx, &mut w, &no_cancel()).unwrap();
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+
+    let t = &ctx.xref.table;
+    assert_eq!(t[&(7 + n)].offset, Some(0));
+    assert!(t[&(7 + n)].free && !t[&(8 + n)].free && !t[&(9 + n)].free);
 }
 
 #[test]
