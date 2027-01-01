@@ -10,6 +10,14 @@ to match yet.
 - **`/Encrypt` that is not an indirect reference.** pdf-go ignores a dictionary written directly in
   the trailer and reads the file as if it is not encrypted, so a write can drop `/Encrypt` and keep
   the ciphertext. pdf-rs refuses the file (`Error::UnsupportedEncryption`).
+- **An object number of 2^63 - 1.** A repair can find one. No number is left for a new object: Go's
+  next number wraps to a negative one. pdf-rs refuses the file (`Error::XRefObjectRange`).
+
+## Output
+
+- **Generations over 65535.** pdf-go writes the third field of the xref stream with 2 bytes and lets
+  a larger generation (of a repaired file) overflow it, which shifts every row behind it. pdf-rs
+  widens the field (and the second one) to the largest value. Other files have the same bytes.
 
 ## API
 

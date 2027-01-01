@@ -537,7 +537,8 @@ fn read_impl(
     deref::dereference_xref_table(&mut rcx, &mut ctx)?;
 
     // Some PDFWriters write an incorrect Size into trailer.
-    ctx.xref.size = Some(ctx.xref.max_obj_nr.saturating_add(1));
+    let size = ctx.xref.max_obj_nr.checked_add(1);
+    ctx.xref.size = Some(size.ok_or(Error::XRefObjectRange)?);
 
     Ok(ctx)
 }
