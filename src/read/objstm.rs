@@ -12,7 +12,7 @@
 
 use super::stream::{load_encoded_stream_content, save_decoded_stream_content};
 use super::{
-    ReadCx, atoi, bootstrap_integer_entry, dereferenced_object, go_fields, ix, lim,
+    ReadCx, atoi, bootstrap_integer_entry, dereferenced_object, go_fields_charged, ix, lim,
     parse_object_at, read_info, to_i64,
 };
 use crate::error::Error;
@@ -142,8 +142,11 @@ pub fn parse_object_stream(
         None => prolog,
     };
 
+    let mut scratch = mem.charge(0)?;
+
     // The separator used in the prolog shall be white space but some PDF writers use 0x00.
     let prolog: Cow<'_, [u8]> = if prolog.contains(&0) {
+        scratch.grow_by(prolog.len() as u64)?;
         let mut v: Vec<u8> = Vec::new();
         v.try_reserve_exact(prolog.len())?;
         v.extend(prolog.iter().map(|&b| if b == 0 { b' ' } else { b }));
@@ -152,7 +155,9 @@ pub fn parse_object_stream(
         Cow::Borrowed(prolog)
     };
 
-    let objs = go_fields(&prolog)?;
+    let objs = go_fields_charged(&prolog, |n| {
+        scratch.grow_by((n * size_of::<&[u8]>()) as u64)
+    })?;
     if objs.len() % 2 > 0 {
         return Err(err_corrupt_object_stream_dict());
     }
@@ -262,6 +267,10 @@ fn decode_object_stream_objects(
     ctx.xref
         .charge_object_stream_entries(osd.obj_count)
         .map_err(|e| e.context(format!("object stream obj#{obj_nr}")))?;
+    // The table keeps an offset per entry with the object stream.
+    ctx.xref
+        .held
+        .grow_by((ix(osd.obj_count) * size_of::<Object>()) as u64)?;
 
     // Parse the prolog of this object stream and save the entries to ObjectStreamDict.ObjArray.
     parse_object_stream(rcx, ctx, &mut osd)

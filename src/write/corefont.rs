@@ -8,7 +8,15 @@ use super::corefont_data::{
 use crate::error::Error;
 use crate::model::XRefTable;
 use crate::model::deref::NULL;
+use crate::model::xref::ENTRY_BYTES;
 use crate::object::{Array, Dict, Object, Ref};
+
+/// What [`ensure_core_font_metrics`] adds to the table for one font: the 256 widths, 4 entries of
+/// the font and the descriptor object of 10 entries, one of them an array of 4. An entry is
+/// charged as in `dict_copy_bytes`, with 32 for its key and name.
+const METRICS_BYTES: u64 = ENTRY_BYTES
+    + (260 * size_of::<Object>() + 14 * (2 * (size_of::<Vec<u8>>() + size_of::<Object>()) + 48))
+        as u64;
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -257,6 +265,7 @@ pub fn ensure_core_font_metrics(x: &mut XRefTable, d: &mut Dict) -> Result<Optio
             lossy(&name)
         )));
     }
+    x.held.grow_by(METRICS_BYTES)?;
     let widths = core_font_widths(x, d, &name, fm)?;
     let fd = core_font_descriptor(x, &name, fm)?;
     d.insert_int(b"FirstChar", 0);

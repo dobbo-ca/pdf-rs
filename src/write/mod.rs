@@ -790,6 +790,39 @@ fn int64_to_buf(i: i64, byte_count: usize) -> Vec<u8> {
     }
 }
 
+/// The three fields of the xref stream row for object `j`, entry `i` of the list.
+fn xref_stream_row(ctx: &Context, w: &WriteContext, i: usize, j: i64) -> Result<[i64; 3], Error> {
+    let entry = ctx
+        .xref
+        .table
+        .get(&j)
+        .ok_or_else(|| nil("nil xref entry"))?;
+    if entry.free {
+        // Unused.
+        let next = entry.offset.ok_or_else(|| nil("nil offset"))?;
+        let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
+        return Ok([0, next, generation]);
+    }
+    if entry.compressed {
+        // In use, compressed into an object stream.
+        let stm = entry
+            .object_stream
+            .ok_or_else(|| nil("nil object stream"))?;
+        let ind = entry
+            .object_stream_ind
+            .ok_or_else(|| nil("nil object stream index"))?;
+        return Ok([2, stm, ind]);
+    }
+    // In use, uncompressed. Go names the index in the loop, not the object, here.
+    let off = w
+        .table
+        .get(&j)
+        .copied()
+        .ok_or_else(|| Error::Corrupt(format!("missing write offset for obj #{i}")))?;
+    let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
+    Ok([1, off, generation])
+}
+
 /// `createXRefStream`: the content of the xref stream for the objects `obj_nrs`, with the `W`
 /// widths, and its `/Index` array.
 fn create_xref_stream(
@@ -810,47 +843,12 @@ fn create_xref_stream(
     for (i, &j) in obj_nrs.iter().enumerate() {
         check(cancel)?;
 
-        let entry = ctx
-            .xref
-            .table
-            .get(&j)
-            .ok_or_else(|| nil("nil xref entry"))?;
-        let (s1, s2, s3) = if entry.free {
-            // Unused.
-            let next = entry.offset.ok_or_else(|| nil("nil offset"))?;
-            let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
-            (
-                int64_to_buf(0, i1),
-                int64_to_buf(next, i2),
-                int64_to_buf(generation, i3),
-            )
-        } else if entry.compressed {
-            // In use, compressed into an object stream.
-            let stm = entry
-                .object_stream
-                .ok_or_else(|| nil("nil object stream"))?;
-            let ind = entry
-                .object_stream_ind
-                .ok_or_else(|| nil("nil object stream index"))?;
-            (
-                int64_to_buf(2, i1),
-                int64_to_buf(stm, i2),
-                int64_to_buf(ind, i3),
-            )
-        } else {
-            // In use, uncompressed. Go names the index in the loop, not the object, here.
-            let off = w
-                .table
-                .get(&j)
-                .copied()
-                .ok_or_else(|| Error::Corrupt(format!("missing write offset for obj #{i}")))?;
-            let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
-            (
-                int64_to_buf(1, i1),
-                int64_to_buf(off, i2),
-                int64_to_buf(generation, i3),
-            )
-        };
+        let [f1, f2, f3] = xref_stream_row(ctx, w, i, j)?;
+        let (s1, s2, s3) = (
+            int64_to_buf(f1, i1),
+            int64_to_buf(f2, i2),
+            int64_to_buf(f3, i3),
+        );
 
         let n = s1.len() + s2.len() + s3.len();
         held.grow_by(n as u64)?;
@@ -949,8 +947,16 @@ fn write_xref_stream(
 
     let i2_base = size.max(offset);
     let i1 = 1; // 0, 1 or 2 always fit into 1 byte.
-    let i2 = byte_len(i2_base);
-    let i3 = 2; // scale for the max object stream index <= 0xffff
+    let mut i2 = byte_len(i2_base);
+    let mut i3 = 2; // the largest object stream index is <= 0xffff
+    // A repaired file can have a larger generation: a field that is too narrow for one value
+    // shifts every row behind it.
+    for (i, &j) in obj_nrs.iter().enumerate() {
+        check(cancel)?;
+        let [_, f2, f3] = xref_stream_row(ctx, w, i, j)?;
+        i2 = i2.max(byte_len(f2));
+        i3 = i3.max(byte_len(f3));
+    }
 
     sd.dict.insert(
         b"W",

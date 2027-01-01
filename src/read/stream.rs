@@ -293,12 +293,13 @@ fn charged_bytes(mem: &Mem, src: &[u8], charge: usize, go_cap: usize) -> Result<
 }
 
 /// `readStreamContentBlindly`: reads up to `endstream` for a stream of unknown length, within
-/// `max_stream_bytes`. The result has no trailing end of line.
+/// `max_stream_bytes`. The result has no trailing end of line; the number beside it counts the
+/// bytes before `endstream` with it.
 fn read_stream_content_blindly(
     rd: &mut PosReader<'_>,
     mem: &Mem,
     max_stream_bytes: i64,
-) -> Result<Bytes, Error> {
+) -> Result<(Bytes, i64), Error> {
     // Weak heuristic for reading in stream data for cases where stream length is unknown.
     // ...data...{eol}endstream{eol}endobj
     let mut grow_size = DEFAULT_BUF_SIZE;
@@ -324,11 +325,14 @@ fn read_stream_content_blindly(
             grow_size = usize::try_from(remaining).unwrap_or(0);
         }
 
+        // The marker can begin in the last 8 bytes of what was searched already.
+        let from = buf.v.len().saturating_sub(8);
         grow_buf_by(&mut buf, grow_size, rd)?;
-        i = find(&buf.v, b"endstream");
+        i = find(&buf.v[from..], b"endstream").map(|i| from + i);
     }
 
-    let mut end = i.unwrap_or(0);
+    let read = i.unwrap_or(0);
+    let mut end = read;
 
     // Cut off trailing eol's.
     while end > 0 && matches!(buf.v.get(end - 1), Some(0x0A | 0x0D)) {
@@ -343,7 +347,7 @@ fn read_stream_content_blindly(
     } else {
         roundupsize(data.len())
     };
-    charged_bytes(mem, data, data.len(), go_cap)
+    Ok((charged_bytes(mem, data, data.len(), go_cap)?, to_i64(read)))
 }
 
 /// `streamDataBeforeEOF`: the data of `buf` up to `endstream`, for an input that ends before the
@@ -373,7 +377,7 @@ pub fn read_stream_content(
     if stream_length <= 0 {
         // Read until "endstream" then fix "Length", but do not allow unbounded memory growth for
         // missing or corrupt markers.
-        return read_stream_content_blindly(rd, mem, max_stream_bytes);
+        return read_stream_content_blindly(rd, mem, max_stream_bytes).map(|(raw, _)| raw);
     }
 
     if stream_length > max_stream_bytes {
@@ -472,13 +476,23 @@ pub fn load_encoded_stream_content(
 
     let mem = ctx.xref.mem().clone();
     let max_stream_bytes = lim(ctx.xref.conf.limits.max_stream_bytes);
-    let raw = read_stream_content(&mut rd, &mem, l1, available, max_stream_bytes)
-        .map_err(|e| e.context("read stream content"))?;
+    let (raw, read) = if l1 > 0 {
+        read_stream_content(&mut rd, &mem, l1, available, max_stream_bytes).map(|raw| (raw, 0))
+    } else {
+        let start = rd.pos();
+        read_stream_content_blindly(&mut rd, &mem, max_stream_bytes).or_else(|e| {
+            // A repair skips this object and can read the same bytes again for the next one.
+            charge_object_read(rcx, to_i64(rd.pos() - start))?;
+            Err(e)
+        })
+    }
+    .map_err(|e| e.context("read stream content"))?;
     let raw_len = to_i64(raw.len());
     sd.raw = Some(raw);
 
     if l1 <= 0 {
-        charge_object_read(rcx, raw_len)?;
+        // The end of line bytes that the blind read cuts off were read as well.
+        charge_object_read(rcx, read)?;
         ctx.xref.charge_stream_bytes(raw_len)?;
     }
 
@@ -915,6 +929,14 @@ mod tests {
         let buf = read_stream_content(&mut rd, &mem, 0, 28, 100).unwrap();
         assert_eq!(&buf[..], b"hello world");
 
+        // The marker lies across the end of the first block.
+        for n in DEFAULT_BUF_SIZE - 10..=DEFAULT_BUF_SIZE + 1 {
+            let data = [&vec![b'x'; n][..], b"endstream"].concat();
+            let mut rd = PosReader::at(&data, 0).unwrap();
+            let buf = read_stream_content(&mut rd, &mem, 0, 0, 1 << 20).unwrap();
+            assert_eq!(buf.len(), n);
+        }
+
         // No marker within the limit.
         let mut rd = PosReader::at(b"no marker here at all", 0).unwrap();
         let err = read_stream_content(&mut rd, &mem, 0, 21, 8).unwrap_err();
@@ -1182,6 +1204,20 @@ mod tests {
         let mut sd2 = StreamDict::new(Dict::default(), 0, Some(5), None, vec![]);
         let err = load_encoded_stream_content(&mut rcx, &mut ctx, &mut sd2, false).unwrap_err();
         assert!(err.is_limit_exceeded(), "{err}");
+    }
+
+    // The end of line bytes that the blind read cuts off were read, and can be read again through
+    // every table entry that gives this offset.
+    #[test]
+    fn a_blind_read_charges_the_newlines_it_cuts_off() {
+        let mut data = vec![b'\n'; 1000];
+        data.extend_from_slice(b"endstream\nendobj\n");
+        let cancel = AtomicBool::new(false);
+        let mut ctx = ctx_for(&data);
+        let mut rcx = ReadCx::new(&data, &cancel, i64::MAX);
+        let mut sd = StreamDict::new(Dict::default(), 0, None, None, vec![]);
+        load_encoded_stream_content(&mut rcx, &mut ctx, &mut sd, false).unwrap();
+        assert!(rcx.budget_used >= 1000, "{} charged", rcx.budget_used);
     }
 
     #[test]

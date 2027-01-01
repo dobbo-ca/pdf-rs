@@ -1505,8 +1505,9 @@ fn is_marker_terminated(b: u8) -> bool {
 
 /// `detectMarker`: the position of `marker` (`endobj` or `stream`) in `line` when it is followed
 /// by whitespace, -1 if there is none. Go's arithmetic for a marker that is followed by other
-/// bytes is kept as it is.
-fn detect_marker(line: &[u8], marker: &[u8]) -> i64 {
+/// bytes is kept as it is. `xref_ind` is the state of [`xref_follows`] for `line`.
+fn detect_marker(line: &[u8], marker: &[u8], xref_ind: &mut i64) -> i64 {
+    let full = line;
     let mut line = line;
     let Some(i) = find(line, marker) else {
         return -1;
@@ -1518,11 +1519,7 @@ fn detect_marker(line: &[u8], marker: &[u8]) -> i64 {
     let mut ind = i;
     while !is_marker_terminated(line[off]) {
         line = &line[off..];
-        if marker == b"endobj"
-            && let Some(j) = find(line, b"xref")
-            && j + 4 < line.len()
-            && is_marker_terminated(line[j + 4])
-        {
+        if marker == b"endobj" && xref_follows(full, ind + marker.len(), xref_ind) {
             return to_i64(ind);
         }
         let Some(i) = find(line, marker) else {
@@ -1537,13 +1534,26 @@ fn detect_marker(line: &[u8], marker: &[u8]) -> i64 {
     to_i64(ind)
 }
 
+/// Whether the first `xref` of `line` at or behind `from` is followed by whitespace. `found` is
+/// where the last call found it; a new search starts only once `from` has passed that place, so
+/// that the calls for the markers of one line read it once.
+fn xref_follows(line: &[u8], from: usize, found: &mut i64) -> bool {
+    if *found != -1 && *found < to_i64(from) {
+        *found = find(&line[from..], b"xref").map_or(-1, |j| to_i64(from + j));
+    }
+    *found >= 0
+        && line
+            .get(ix(*found) + 4)
+            .is_some_and(|&b| is_marker_terminated(b))
+}
+
 /// `detectMarkers`: searches for the markers that still need a search.
-fn detect_markers(line: &[u8], end_ind: &mut i64, stream_ind: &mut i64) {
+fn detect_markers(line: &[u8], end_ind: &mut i64, stream_ind: &mut i64, xref_ind: &mut i64) {
     if *end_ind == POS_UNSEARCHED {
-        *end_ind = detect_marker(line, b"endobj");
+        *end_ind = detect_marker(line, b"endobj", xref_ind);
     }
     if *stream_ind == POS_UNSEARCHED {
-        *stream_ind = detect_marker(line, b"stream");
+        *stream_ind = detect_marker(line, b"stream", xref_ind);
     }
 }
 
@@ -1688,12 +1698,13 @@ pub fn detect_keywords(cancel: &AtomicBool, line: &[u8]) -> Result<(i64, i64), E
     let mut comment_pos = POS_UNSEARCHED;
     let mut end_ind = POS_UNSEARCHED;
     let mut stream_ind = POS_UNSEARCHED;
+    let mut xref_ind = POS_UNSEARCHED;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
 
-        detect_markers(line, &mut end_ind, &mut stream_ind);
+        detect_markers(line, &mut end_ind, &mut stream_ind, &mut xref_ind);
 
         if off == 0 && end_ind < 0 && stream_ind < 0 {
             return Ok((-1, -1));
@@ -1732,6 +1743,7 @@ pub fn detect_keywords(cancel: &AtomicBool, line: &[u8]) -> Result<(i64, i64), E
             skip_string_lit(line, str_lit_pos, &mut off, &mut end_ind, &mut stream_ind)?
         };
         let delta = off - prev_off;
+        adjust_found(&mut xref_ind, delta);
         str_lit_pos = rebase_delimiter_pos(str_lit_pos, delta, line.is_empty());
         comment_pos = rebase_delimiter_pos(comment_pos, delta, line.is_empty());
     }
@@ -2979,6 +2991,9 @@ mod tests {
         // `endobj` followed by `xref` is accepted even if the marker's neighbour is not blank.
         let s = b"5 0 obj\n<<>>\nendobjxref\n";
         assert_eq!(detect(s), (13, -1));
+        // Each `endobj` looks at the first `xref` behind it, before and behind a skipped part.
+        assert_eq!(detect(b"(endobjX xrefX) endobjX xref \n"), (16, -1));
+        assert_eq!(detect(b"% endobjX xref\nendobjX xref \n"), (15, -1));
     }
 
     #[test]

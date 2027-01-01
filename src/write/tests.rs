@@ -805,3 +805,22 @@ fn a_reachable_encryption_dictionary_is_written_encrypted_twice() {
     let stored = ctx.xref.encrypt_dict().unwrap();
     assert!(!matches!(stored.find(b"O"), Some(Object::String(s)) if s == b"owner"));
 }
+
+/// The third field of the xref stream holds a generation of any size, or the write fails: it
+/// does not shift the rows behind it.
+#[test]
+fn a_generation_over_65535_does_not_corrupt_the_xref_stream() {
+    for generation in [65_535, 65_536] {
+        let pdf = format!(
+            "%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n\
+             2 0 obj\n<</Type/Pages/Count 1/Kids[3 {generation} R]>>\nendobj\n\
+             3 {generation} obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>\nendobj\n"
+        );
+        let cfg = Config::default();
+        let mut ctx = crate::api::read_and_validate(pdf.as_bytes(), &cfg, &no_cancel()).unwrap();
+        if let Ok(out) = crate::api::write_context(&mut ctx, &WriteEnv::parity(), &no_cancel()) {
+            let r = crate::api::read_and_validate(&out, &cfg, &no_cancel());
+            assert!(r.is_ok(), "generation {generation}: {}", r.unwrap_err());
+        }
+    }
+}

@@ -126,16 +126,18 @@ const IV384: [u64; 8] = [
     0x47b5481dbefa4fa4,
 ];
 
-/// The message padded as SHA-2 requires: `0x80`, zeros, then the bit length big-endian in
-/// `len_bytes` bytes (8 for SHA-256, 16 for SHA-512), to a multiple of `block`.
-fn pad(data: &[u8], block: usize, len_bytes: usize) -> Vec<u8> {
-    let mut v = Vec::with_capacity(data.len() + block + len_bytes);
-    v.extend_from_slice(data);
+/// The `tail` of a message of `len` bytes, behind its whole blocks, padded as SHA-2 requires:
+/// `0x80`, zeros, then the bit length big-endian in `len_bytes` bytes (8 for SHA-256, 16 for
+/// SHA-512), to a multiple of `block`. The whole blocks are hashed where they are: the message
+/// can be the bytes of an image, which a copy would double.
+fn pad(tail: &[u8], len: usize, block: usize, len_bytes: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(tail.len() + block + len_bytes);
+    v.extend_from_slice(tail);
     v.push(0x80);
     while v.len() % block != block - len_bytes {
         v.push(0);
     }
-    let bits = (data.len() as u128).wrapping_mul(8);
+    let bits = (len as u128).wrapping_mul(8);
     v.extend_from_slice(&bits.to_be_bytes()[16 - len_bytes..]);
     v
 }
@@ -238,7 +240,9 @@ fn block512(h: &mut [u64; 8], p: &[u8]) {
 /// `sha256.Sum256`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = IV256;
-    block256(&mut h, &pad(data, 64, 8));
+    let (blocks, tail) = data.split_at(data.len() - data.len() % 64);
+    block256(&mut h, blocks);
+    block256(&mut h, &pad(tail, data.len(), 64, 8));
     let mut out = [0u8; 32];
     for (o, v) in out.chunks_exact_mut(4).zip(h) {
         o.copy_from_slice(&v.to_be_bytes());
@@ -248,7 +252,9 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 fn sum512(iv: [u64; 8], data: &[u8]) -> [u8; 64] {
     let mut h = iv;
-    block512(&mut h, &pad(data, 128, 16));
+    let (blocks, tail) = data.split_at(data.len() - data.len() % 128);
+    block512(&mut h, blocks);
+    block512(&mut h, &pad(tail, data.len(), 128, 16));
     let mut out = [0u8; 64];
     for (o, v) in out.chunks_exact_mut(8).zip(h) {
         o.copy_from_slice(&v.to_be_bytes());
@@ -285,11 +291,18 @@ mod tests {
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
             .collect();
         for len in (0..=300).chain([4096, 5000]) {
-            let p = pad(&data[..len], 64, 8);
+            let p = pad(&data[..len], len, 64, 8);
             let (mut a, mut b) = (IV256, IV256);
             block256(&mut a, &p);
             block256_portable(&mut b, &p);
             assert_eq!(a, b, "len {len}");
+            // The digests hash the whole blocks and the padded tail apart.
+            let want: Vec<u8> = b.iter().flat_map(|v| v.to_be_bytes()).collect();
+            assert_eq!(sha256(&data[..len])[..], want, "len {len}");
+            let mut c = IV512;
+            block512(&mut c, &pad(&data[..len], len, 128, 16));
+            let want: Vec<u8> = c.iter().flat_map(|v| v.to_be_bytes()).collect();
+            assert_eq!(sha512(&data[..len])[..], want, "len {len}");
         }
     }
 

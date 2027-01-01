@@ -10,6 +10,14 @@ to match yet.
 - **`/Encrypt` that is not an indirect reference.** pdf-go ignores a dictionary written directly in
   the trailer and reads the file as if it is not encrypted, so a write can drop `/Encrypt` and keep
   the ciphertext. pdf-rs refuses the file (`Error::UnsupportedEncryption`).
+- **An object number of 2^63 - 1.** A repair can find one. No number is left for a new object: Go's
+  next number wraps to a negative one. pdf-rs refuses the file (`Error::XRefObjectRange`).
+
+## Output
+
+- **Generations over 65535.** pdf-go writes the third field of the xref stream with 2 bytes and lets
+  a larger generation (of a repaired file) overflow it, which shifts every row behind it. pdf-rs
+  widens the field (and the second one) to the largest value. Other files have the same bytes.
 
 ## API
 
@@ -62,6 +70,16 @@ to match yet.
 - `max_recursion_depth` above 256 (`config::MAX_RECURSION_DEPTH_CEILING`, the parser's `MAX_NESTING`) acts as 256,
   because the native recursions (page tree, outlines, number trees, forms, optimize, write) share a fixed stack
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
+- A stream read without a length charges the object read budget for every byte up to `endstream`.
+  Go charges the data without the end of line bytes at its end, so a stream of newlines costs
+  nothing each time it is read. `max_stream_total_bytes` counts as Go does.
+  A read that finds no `endstream` is charged too; Go charges nothing and reads the rest of the
+  input again for each such stream it repairs. A damaged file with many of them ends in
+  `object read budget exceeded` here.
+- The repair of a cross-reference table ends at the first `object read budget exceeded`. Go skips
+  that object and scans on, and the read fails with the same error later.
+- `Error::Alloc`, `Error::OutOfMemory` and `Error::Cancelled` never start a repair: it cannot find
+  the objects in object streams, so they would be lost without an error.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 

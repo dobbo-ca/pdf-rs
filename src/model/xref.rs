@@ -482,11 +482,13 @@ impl XRefTable {
     /// `InsertNew`: adds `entry` at the next object number, which is `size`, and grows `size`.
     ///
     /// # Errors
-    /// [`Error::Panic`] where Go dereferences a nil `Size`.
+    /// [`Error::Panic`] where Go dereferences a nil `Size`, [`Error::XRefObjectRange`] when no
+    /// object number is left.
     pub fn insert_new(&mut self, entry: Entry) -> Result<i64, Error> {
         let obj_nr = self.size.ok_or_else(nil_deref)?;
+        let size = obj_nr.checked_add(1).ok_or(Error::XRefObjectRange)?;
         self.table.insert(obj_nr, entry);
-        self.size = Some(obj_nr.saturating_add(1));
+        self.size = Some(size);
         Ok(obj_nr)
     }
 
@@ -1516,6 +1518,12 @@ mod tests {
         x.increment_ref_count(r(3));
         x.increment_ref_count(r(99));
         assert_eq!(x.find(3).unwrap().ref_count, 2);
+
+        // No number is left: the object that would be next is not overwritten.
+        x.size = Some(i64::MAX);
+        let err = x.insert_object(Object::Null).unwrap_err();
+        assert_eq!(err, Error::XRefObjectRange);
+        assert!(!x.exists(i64::MAX));
     }
 
     #[test]
