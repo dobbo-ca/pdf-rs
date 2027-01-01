@@ -255,6 +255,18 @@ fn fill_radio_buttons_adds_child_index_and_phase() {
     }
 }
 
+/// The last walk over the kids of a radio button group checks the cancel flag too.
+#[test]
+fn fill_radio_buttons_stops_at_the_cancel_flag() {
+    let mut x = XRefTable::new(Config::default());
+    let cancel = AtomicBool::new(true);
+    let cx = Cx::new(x.mem(), &cancel);
+    let kid = Object::Dict(dict(&[("AP", ap(&["Yes"]))]));
+    let mut d = dict(&[("Kids", Object::Array(vec![kid]))]);
+    let e = fill_radio_buttons(&mut x, &cx, &mut d, b"Yes").unwrap_err();
+    assert_eq!(e.root(), &Error::Cancelled);
+}
+
 /// `TestChildWidgetHelpersAddKidDereferenceContext` (the check box case): the kid is named once.
 #[test]
 fn check_box_kid_dereference_context() {

@@ -64,7 +64,8 @@ to match yet.
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
 - The walk that marks the objects of a duplicate font or image counts a direct dictionary or array as a level of
   `max_recursion_depth`, as the comparison of two objects does. Go counts only the references, so a graph of deeply
-  nested direct objects is `Sentinel::MaxRecursionDepth` here.
+  nested direct objects is `Sentinel::MaxRecursionDepth` here, and so is a long chain of references that sit in direct
+  arrays or dictionaries (at the default of 100, more than 50 objects `<< /N [n 0 R] >>` in a row; Go takes 100).
 - A qualified resource name (`Fm0.Fm1.Im0`) in an error message of the optimizer is cut after 4 KiB and ends in
   `...`; Go prints it whole.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity

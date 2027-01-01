@@ -290,10 +290,14 @@ fn options_that_share_a_long_string_stop_at_the_cancel_flag() {
 }
 
 /// A fill with the values of the export leaves a radio button group as it is, also if the name of
-/// its state is not UTF-8 (`M\xe4nnlich` in PDFDocEncoding).
+/// its state is not UTF-8 (`M\xe4nnlich` in PDFDocEncoding) or an earlier kid has the same text.
 #[test]
 fn an_unchanged_radio_button_keeps_its_state() {
-    for (state, want) in [("Mann", b"Mann".as_slice()), ("M#e4nnlich", b"M\xe4nnlich")] {
+    for (other, state, want) in [
+        ("Frau", "Mann", b"Mann".as_slice()),
+        ("Frau", "M#e4nnlich", b"M\xe4nnlich"),
+        ("A#e4", "A#e5", b"A\xe5"),
+    ] {
         let kid = |on: &str, selected: &str| {
             format!(
                 "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /{selected} \
@@ -304,15 +308,15 @@ fn an_unchanged_radio_button_keeps_its_state() {
                         stream\n\nendstream";
         let rest = [
             format!("<< /FT /Btn /Ff 32768 /T (rg) /V /{state} /Kids [5 0 R 6 0 R] >>"),
+            kid(other, "Off"),
             kid(state, state),
-            kid("Frau", "Off"),
             x_object.to_string(),
         ];
         let data = doc("/AcroForm << /Fields [4 0 R] >>", "5 0 R 6 0 R", &rest);
         let mut ctx = fill(&data, |_| {}).unwrap();
 
         let d = first_field(&mut ctx);
-        let kid = d.array_entry(b"Kids").unwrap()[0].clone();
+        let kid = d.array_entry(b"Kids").unwrap()[1].clone();
         let kid = ctx.xref.dereference_dict(&kid).unwrap().unwrap();
         let (v, selected) = (d.name_entry(b"V"), kid.name_entry(b"AS"));
         assert_eq!((v, selected), (Some(want), Some(want)), "{state}");
