@@ -100,6 +100,8 @@ pub struct WriteContext {
     pub eol: &'static str,
     /// The write offset of every object written, by object number (`Table`).
     pub table: BTreeMap<i64, i64>,
+    /// How many of those were written as null, for `undelete_objects`.
+    null_objects: usize,
     /// True while objects are compressed into object streams.
     pub write_to_object_stream: bool,
     /// The number of the object stream that gets the next compressed object.
@@ -153,6 +155,7 @@ impl WriteContext {
             offset: 0,
             eol: "\n",
             table: BTreeMap::new(),
+            null_objects: 0,
             write_to_object_stream: false,
             current_obj_stream: None,
             obj_stream_held: None,
@@ -228,9 +231,12 @@ impl WriteContext {
 // -------------------------------------------------------------------------------------------------
 // The free list
 
-/// `UndeleteObject`, for all the objects that were written: ensures they are not recorded in the
-/// free list (e.g. after an indirect reference to a free object in the original file). Go walks the
-/// list for each null object it writes; nothing reads the list before they are all written.
+/// `UndeleteObject`, for the `nulls` objects that were written as null: ensures they are not
+/// recorded in the free list (e.g. after an indirect reference to a free object in the original
+/// file). Go walks the list up to the object for each null object it writes; nothing reads the
+/// list before they are all written. So this stops behind the last of them, as an entry behind it
+/// may be in use: validation puts a blank page at the number of a free kid and leaves it on the
+/// list. An entry that is free and in `written` was written as null.
 ///
 /// # Errors
 /// The errors of `XRefTable::free`; [`Error::Panic`] where Go dereferences a nil offset;
@@ -238,8 +244,12 @@ impl WriteContext {
 fn undelete_objects(
     x: &mut XRefTable,
     written: &BTreeMap<i64, i64>,
+    mut nulls: usize,
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
+    if nulls == 0 {
+        return Ok(());
+    }
     if x.free(0)?.is_none() {
         return Err(nil("nil free list head"));
     }
@@ -277,6 +287,10 @@ fn undelete_objects(
                 e.generation = Some(generation - 1);
             }
             e.free = false;
+        }
+        nulls -= 1;
+        if nulls == 0 {
+            return Ok(());
         }
     }
     Err(Error::Corrupt("free list is circular".into()))
@@ -436,8 +450,8 @@ fn write_objects(
     // Write the off-spec additional streams as declared in the PDF trailer.
     write_additional_streams(cancel)?;
     write_encrypt_dict(ctx, w)?;
-    // Ensure no written object has an entry in the free list.
-    undelete_objects(&mut ctx.xref, &w.table, cancel)
+    // Ensure no null object has an entry in the free list.
+    undelete_objects(&mut ctx.xref, &w.table, w.null_objects, cancel)
 }
 
 // -------------------------------------------------------------------------------------------------

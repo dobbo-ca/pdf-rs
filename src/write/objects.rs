@@ -560,6 +560,7 @@ fn write_null_object(
     obj_nr: i64,
     gen_nr: i64,
 ) -> Result<(), Error> {
+    w.null_objects += 1;
     write_object(ctx, w, obj_nr, gen_nr, b"null")
 }
 
