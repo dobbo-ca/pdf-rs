@@ -226,6 +226,14 @@ pub(crate) fn go_trim_space(s: &[u8]) -> &[u8] {
 
 /// `strings.Fields`: the runs of `s` between Unicode white space.
 pub(crate) fn go_fields(s: &[u8]) -> Result<Vec<&[u8]>, Error> {
+    go_fields_charged(s, |_| Ok(()))
+}
+
+/// [`go_fields`] that calls `charge` with the number of fields before it makes the list.
+pub(crate) fn go_fields_charged(
+    s: &[u8],
+    charge: impl FnOnce(usize) -> Result<(), Error>,
+) -> Result<Vec<&[u8]>, Error> {
     fn runs(s: &[u8], mut f: impl FnMut(usize, usize)) {
         let mut start: Option<usize> = None;
         let mut i = 0;
@@ -249,6 +257,7 @@ pub(crate) fn go_fields(s: &[u8]) -> Result<Vec<&[u8]>, Error> {
     }
     let mut n = 0usize;
     runs(s, |_, _| n += 1);
+    charge(n)?;
     let mut out: Vec<&[u8]> = Vec::new();
     out.try_reserve_exact(n)?;
     runs(s, |a, b| out.push(&s[a..b]));

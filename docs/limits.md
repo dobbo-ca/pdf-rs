@@ -67,6 +67,8 @@ budget. The ledger belongs to the `XRefTable`; `ctx.xref.mem()` is its handle, a
 | Parsed objects | Go's estimate (`chargeParsed`: 64 per array element, 96 plus the key per dictionary entry, 256 per dictionary, the scalars), whatever `max_parsed_bytes` is, to a `Held` in the `XRefTable`; the ledger alone gets a dictionary entry's B-tree cost above 96 (2 x (24 + `size_of::<Object>()`) + 16 in all) | when the `XRefTable` drops |
 | Cross-reference table entries | 2 x (16 + `size_of::<Entry>()`) per new key from an xref section or stream or the repair scan (the key, the entry, a compressed entry's object-stream number, B-tree nodes about half full), to the same `Held` | when the `XRefTable` drops |
 | Object lists of xref streams | 8 bytes per object number, before the list is made, to the same `Held` | when the `XRefTable` drops |
+| Object offsets of object streams | `size_of::<Object>()` per entry, before the prolog is parsed, to the same `Held`; the prolog's list of fields (16 per field) and its copy only while it is parsed | when the `XRefTable` drops |
+| The metrics that the writer adds to a standard font of a PDF 2.0 file | `METRICS_BYTES` (write/corefont.rs: 256 widths, the entries, the descriptor object) per font, before they are made, to the same `Held` | when the `XRefTable` drops |
 | Optimizer page font and image sets | 64 bytes per access, to the same `Held` | when the `XRefTable` drops |
 | The optimizer's other registries: caches, duplicate lists, the font registry and records, image records, `visited` | before each insert: `NR_BYTES` (48) per object number, names and records by size; `DuplicateFontObjs` and `DuplicateImageObjs` to the table's `Held`, `visited` to its page walk, the rest to the pass | when the pass (or the page walk) ends; the table's share when the `XRefTable` drops |
 | Content parsing's resource names and `pre + rest` copies | 2 x 24 + 16 + the name per new name; each copy's length, before it is made | when the consolidation of the page ends |
@@ -208,7 +210,9 @@ Each row gets one decision:
 | read/xref.rs:366, :413-418, :519 | trailer `Info` dictionary, `ID` and `AdditionalStreams` copies | b: within the trailer's parse charge, which stays in the table after the trailer drops |
 | read/xref.rs:724 `fields.to_vec()` | the fields of one xref line | a |
 | read/mod.rs:1050, :1073, :1082 (`dereferenced_object`) | the returned copy of a loaded object (callers read/repair.rs:133 and read/objstm.rs:350 drop it; read/deref.rs:480 is the encryption dictionary) | t |
-| read/deref.rs:300; read/objstm.rs:72-95, :148 | table key list; object stream offsets and prolog | b (read/deref.rs:298) / a (prolog: one object stream's `/First`, bound by `max_object_stream_first`) |
+| read/deref.rs:300 | table key list | b (read/deref.rs:298) |
+| read/objstm.rs:72-95, :148 | object stream offsets and prolog | **fixed**: the offsets to the table's `Held` (`decode_object_stream_objects`), the prolog's fields and copy to a `Held` of the parse |
+| read/deref.rs `HintPath` | the path in a hint stream error | a (built only on the error path) |
 | read/repair.rs:196, :469, :599-603 | repaired root dictionary; table inserts | b (repair.rs:192-196; `ENTRY_BYTES`) |
 | model/deref.rs:291-306 | `Bytes` and `Result` clones of object stream content | a (shared `Arc`) |
 | model/deref.rs:572, :593, :624, :830; model/equal.rs:110, :227; model/pages.rs:182, :187, :223, :298 | copies of a name, a string, a `/Type`, a box or an object being compared | r (model/xref.rs:997, in a pass; t outside one) |
@@ -243,7 +247,7 @@ Each row gets one decision:
 | write/pdf20.rs:90-96 | the table key list of the PDF 2.0 font pass | **fixed**: 8 per object |
 | write/pdf20.rs:115-122 | the working copy of every dictionary, array and stream in the PDF 2.0 font pass | **fixed**: `copy_bytes`, before the clone |
 | write/pdf20.rs:35; write/corefont.rs:103, :112, :128 | `/Type`, `/Encoding` and `/Differences` copies | r (api.rs:166) |
-| write/corefont.rs:168-186 | glyph names and widths of a standard font | a (256) |
+| write/corefont.rs:168-186 | glyph names of a standard font; its widths and descriptor, which the table keeps | a (256) / **fixed**: `METRICS_BYTES` to the table's `Held` |
 | image/extract.rs:71-77, :186, :214, :283, :349, :382; image/render.rs:167, :241, :314, :823, :982, :1062 | filter names, parameter, colour space and decode copies | t |
 | image/extract.rs:135; image/render.rs:244, :253 | `Bytes` clones | a (shared) |
 | image/render.rs:180 | decode ranges | a (one per component, at most 32) |
