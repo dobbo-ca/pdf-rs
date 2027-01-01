@@ -288,3 +288,33 @@ fn options_that_share_a_long_string_stop_at_the_cancel_flag() {
     });
     assert!(export && fill, "export: {export}, fill: {fill}");
 }
+
+/// A fill with the values of the export leaves a radio button group as it is, also if the name of
+/// its state is not UTF-8 (`M\xe4nnlich` in PDFDocEncoding).
+#[test]
+fn an_unchanged_radio_button_keeps_its_state() {
+    for (state, want) in [("Mann", b"Mann".as_slice()), ("M#e4nnlich", b"M\xe4nnlich")] {
+        let kid = |on: &str, selected: &str| {
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /{selected} \
+                 /Rect [0 0 20 20] /P 3 0 R /AP << /N << /{on} 7 0 R /Off 7 0 R >> >> >>"
+            )
+        };
+        let x_object = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\n\
+                        stream\n\nendstream";
+        let rest = [
+            format!("<< /FT /Btn /Ff 32768 /T (rg) /V /{state} /Kids [5 0 R 6 0 R] >>"),
+            kid(state, state),
+            kid("Frau", "Off"),
+            x_object.to_string(),
+        ];
+        let data = doc("/AcroForm << /Fields [4 0 R] >>", "5 0 R 6 0 R", &rest);
+        let mut ctx = fill(&data, |_| {}).unwrap();
+
+        let d = first_field(&mut ctx);
+        let kid = d.array_entry(b"Kids").unwrap()[0].clone();
+        let kid = ctx.xref.dereference_dict(&kid).unwrap().unwrap();
+        let (v, selected) = (d.name_entry(b"V"), kid.name_entry(b"AS"));
+        assert_eq!((v, selected), (Some(want), Some(want)), "{state}");
+    }
+}

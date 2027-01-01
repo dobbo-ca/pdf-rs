@@ -169,6 +169,10 @@ changes nothing in the read, validate and optimize passes here.
   `fillRadioButtons`, the first decoded match for the legacy match. A `FillFonts` key that matches
   the font of a `DA` by prefix is the first in byte order, and the Roboto object of the document
   that an update reuses is the one of the lowest number.
+- **Radio state names that are not UTF-8.** The export gives such a name with U+FFFD, so the fill takes that text
+  for the state it came from. If it is the text of the current `V`, nothing changes. Else the first state with that
+  text is chosen, if no state has exactly that name. Two states with the same text cannot be told apart. Go compares
+  the bytes.
 - **The form font cache.** Go's `CacheFormFonts` writes `FormFontObjects`, which the fill never
   reads: `ensureUTF8FormFont` reads the `FontObjects` of the optimization. So the optimization
   keeps only the Roboto object of `FontObjects` on the context, and `cache_form_fonts` is still

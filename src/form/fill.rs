@@ -30,7 +30,7 @@ use super::da::{Fonts, setup_fill_fonts};
 use super::export::{extract_date_format, locate_apn};
 use super::field::{
     Cx, fields, flags, form_field_flags, get_v, inherited_field_flags, is_field,
-    is_radio_button_group, parse_choice_options, parse_options, parse_string_literal_array,
+    is_radio_button_group, lossy, parse_choice_options, parse_options, parse_string_literal_array,
 };
 use crate::annotation::AnnotationType;
 use crate::env::WriteEnv;
@@ -282,7 +282,7 @@ fn kid_states(x: &mut XRefTable, d: &Dict, i: usize) -> Result<Dict, Error> {
 }
 
 /// `matchingRadioButtonState`: the state of `d` that is `v_new` and the first one whose decoded
-/// name is (the legacy one); empty for none.
+/// name is (the legacy one) or whose text in the export is; empty for none.
 fn matching_radio_button_state(d: &Dict, v_new: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut legacy = Vec::new();
     for (k, _) in d.iter() {
@@ -292,7 +292,9 @@ fn matching_radio_button_state(d: &Dict, v_new: &[u8]) -> (Vec<u8>, Vec<u8>) {
         if !legacy.is_empty() {
             continue;
         }
-        if decode_name(k).is_ok_and(|s| *s == *v_new) {
+        if decode_name(k).is_ok_and(|s| *s == *v_new)
+            || String::from_utf8_lossy(k).as_bytes() == v_new
+        {
             legacy.clone_from(k);
         }
     }
@@ -374,6 +376,12 @@ pub(super) fn fill_radio_button_group(
         .dereference_name_entry(d, b"V")
         .map_err(|e| e.context(format!("radio button group {id}")))?;
     if n.is_none() && v_new.is_empty() {
+        return Ok(());
+    }
+
+    // The export gives a name that is not UTF-8 with U+FFFD, so its text again is no change.
+    let unchanged = |n: &Vec<u8>| std::str::from_utf8(n).is_err() && lossy(n) == v_new;
+    if n.as_ref().is_some_and(unchanged) {
         return Ok(());
     }
 

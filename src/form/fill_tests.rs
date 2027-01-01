@@ -1129,3 +1129,44 @@ fn fill_of_many_kids_stops_at_the_cancel_flag() {
         assert_eq!(result, Ok(Err(Error::Cancelled)), "Ff {ff}");
     }
 }
+
+/// A state name that is not UTF-8 is chosen by the text that the export gives for it.
+#[test]
+fn a_state_that_is_not_utf8_is_chosen_by_its_exported_text() {
+    let mut x = XRefTable::new(Config::default());
+    let cancel = AtomicBool::new(false);
+    let cx = Cx::new(x.mem(), &cancel);
+    let kid = |state: &[u8]| {
+        let mut n = Dict::default();
+        n.set(state, Object::Integer(1));
+        let ap = dict(&[("N", Object::Dict(n))]);
+        Object::Dict(dict(&[("AP", Object::Dict(ap))]))
+    };
+    let kids = Object::Array(vec![kid(b"Frau"), kid(b"M\xe4nnlich")]);
+    let mut field = dict(&[("V", Object::name("Frau")), ("Kids", kids)]);
+    let form = Form {
+        radio_button_groups: vec![radio("1", "M\u{fffd}nnlich")],
+        ..Form::default()
+    };
+    let mut ok = false;
+    fill_radio_button_group(
+        &mut x,
+        &cx,
+        &form,
+        &mut field,
+        "1",
+        "1",
+        &[],
+        false,
+        &mut ok,
+    )
+    .unwrap();
+    assert_eq!(field.name_entry(b"V"), Some(b"M\xe4nnlich".as_slice()));
+    let selected: Vec<_> = (0..2)
+        .map(|i| match &field.array_entry(b"Kids").unwrap()[i] {
+            Object::Dict(kid) => kid.name_entry(b"AS").unwrap().to_vec(),
+            _ => panic!("kid {i}"),
+        })
+        .collect();
+    assert_eq!(selected, [b"Off".to_vec(), b"M\xe4nnlich".to_vec()]);
+}
