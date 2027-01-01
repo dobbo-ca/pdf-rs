@@ -216,6 +216,12 @@ pub(crate) fn go_trim_space(s: &[u8]) -> &[u8] {
     {
         s = &s[n..];
     }
+    go_trim_space_right(s)
+}
+
+/// `strings.TrimRightFunc(s, unicode.IsSpace)`.
+fn go_trim_space_right(s: &[u8]) -> &[u8] {
+    let mut s = s;
     while let Some((c, n)) = last_char(s)
         && c.is_whitespace()
     {
@@ -681,19 +687,24 @@ pub fn next_stream_offset(line: &[u8], stream_ind: i64) -> Result<usize, Error> 
     if line.len() < MARKER.len() || si > line.len() - MARKER.len() || &line[si..si + 6] != MARKER {
         return Err(corrupt());
     }
-    let mut off = si + MARKER.len();
+    offset_after_eol(line, si + MARKER.len())
+        .ok_or(Error::Sentinel(Sentinel::TruncatedStreamMarker))
+}
 
+/// The offset behind the spaces at `off` and the end of line after them, `None` if `line` ends
+/// in the spaces.
+fn offset_after_eol(line: &[u8], mut off: usize) -> Option<usize> {
     // Relaxed compatibility: tolerate optional ASCII spaces before the required EOL.
     while off < line.len() && line[off] == 0x20 {
         off += 1;
     }
     if off == line.len() {
-        return Err(Error::Sentinel(Sentinel::TruncatedStreamMarker));
+        return None;
     }
 
     // Skip 0A eol.
     if line[off] == b'\n' {
-        return Ok(off + 1);
+        return Some(off + 1);
     }
 
     // Skip 0D eol.
@@ -705,7 +716,7 @@ pub fn next_stream_offset(line: &[u8], stream_ind: i64) -> Result<usize, Error> 
         }
     }
 
-    Ok(off)
+    Some(off)
 }
 
 /// `lastStreamMarker`: moves `stream_ind` to the next `stream` keyword of `line`, or to -1.
@@ -743,18 +754,25 @@ pub fn last_stream_marker(stream_ind: &mut i64, end_ind: i64, line: &[u8]) {
 /// `streamOffsetForBuffer`: the offset of the stream data, growing the buffer while the marker
 /// is truncated.
 fn stream_offset_for_buffer(
+    rcx: &ReadCx<'_>,
     buf: &mut ChargedBuf,
     stream_ind: i64,
     rd: &mut PosReader<'_>,
     max_object_bytes: i64,
 ) -> Result<i64, Error> {
+    match next_stream_offset(&buf.v, stream_ind) {
+        Ok(off) => return Ok(to_i64(off)),
+        Err(e) if e.is(Sentinel::TruncatedStreamMarker) => {}
+        Err(e) => return Err(e),
+    }
     loop {
-        match next_stream_offset(&buf.v, stream_ind) {
-            Ok(off) => return Ok(to_i64(off)),
-            Err(e) if e.is(Sentinel::TruncatedStreamMarker) => {}
-            Err(e) => return Err(e),
-        }
+        rcx.check()?;
+        // The buffer ends in the spaces behind the marker: go on from there.
+        let seen = buf.v.len();
         grow_object_buffer(buf, DEFAULT_BUF_SIZE, rd, max_object_bytes)?;
+        if let Some(off) = offset_after_eol(&buf.v, seen) {
+            return Ok(to_i64(off));
+        }
     }
 }
 
@@ -764,14 +782,9 @@ pub fn keyword_stream_right_after_end_of_dict(buf: &[u8], stream_ind: i64) -> bo
     // Get a slice of the chunk right in front of 'stream'.
     let b = &buf[..ix(stream_ind).min(buf.len())];
 
-    // Look for last end of dict marker.
-    let Some(eod) = rfind(b, b">>") else {
-        // No end of dict in buf.
-        return false;
-    };
-
-    // We found the last >>. Return true if after end of dict only whitespace.
-    go_trim_space(&b[eod..]) == b">>"
+    // Only whitespace behind the last end of dict marker. Go looks for that marker first, which
+    // reads all of `b` again for each `stream` of a buffer that has none.
+    go_trim_space_right(b).ends_with(b">>")
 }
 
 /// What `buffer` returns: the buffer and where its keywords are.
@@ -824,7 +837,8 @@ pub fn buffer(
         if stream_ind > 0 {
             // streamOffset ... the offset where the actual stream data begins. It is right
             // after the eol after "stream".
-            stream_offset = stream_offset_for_buffer(&mut buf, stream_ind, rd, max_object_bytes)?;
+            stream_offset =
+                stream_offset_for_buffer(rcx, &mut buf, stream_ind, rd, max_object_bytes)?;
         }
     }
 
