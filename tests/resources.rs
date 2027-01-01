@@ -11,9 +11,13 @@
 //!
 //! A shared ledger (`api::read_with_mem`) holds two documents to the same bound.
 //!
-//! Everything runs in one `#[test]`, because the allocator counters are global and the test
+//! Every `#[test]` holds `SERIAL`, because the allocator counters are global and the test
 //! harness would otherwise run several tests at once.
 
+#[path = "common/pdf.rs"]
+mod common;
+
+use common::classic_pdf;
 use pdf::crypto::{decrypt_key, validate_user_password};
 use pdf::model::EntryObject;
 use pdf::model::xref::Enc;
@@ -23,6 +27,7 @@ use pdf::{Config, Error, Limits, Mem, WriteEnv, api};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Heap that is not charged to the ledger by design: the flate reader's window (256 KiB per
 /// `READER_BYTES`, src/filter/flate.rs), nested-crate scratch, the `Context` shell, `Vec` growth
@@ -33,6 +38,11 @@ const SLACK: u64 = 4 << 20;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 struct Counting;
 
@@ -173,32 +183,6 @@ fn check(name: &str, what: &str, op: Op, data: &[u8], max_alloc: u64) {
 fn fixture(name: &str) -> Vec<u8> {
     let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
     fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
-}
-
-/// A classic PDF of `objects` (numbers 1..); object 1 is the catalog. `trailer` adds entries to
-/// the trailer.
-fn classic_pdf(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
-    let mut f = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objects.iter().enumerate() {
-        offsets.push(f.len());
-        f.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        f.extend_from_slice(o);
-        f.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = f.len();
-    f.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
-    for o in offsets {
-        f.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    f.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
-    f
 }
 
 /// A zlib stream of `n` zero bytes, by hand: one fixed-Huffman block, a literal 0 and then
@@ -384,6 +368,40 @@ fn name_tree_pdf(n: usize) -> Vec<u8> {
         ],
         "",
     )
+}
+
+/// A PDF whose `/Dests` name tree is one leaf of `n` keys that are all references to one string
+/// of `len` bytes: validation resolves every key into the tree it builds.
+fn shared_key_name_tree_pdf(n: usize, len: usize) -> Vec<u8> {
+    classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names 3 0 R >> >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+            format!("[{}]", "4 0 R null ".repeat(n)).into_bytes(),
+            format!("({})", "k".repeat(len)).into_bytes(),
+        ],
+        "",
+    )
+}
+
+/// A PDF whose `/Dests` name tree has `n` leaves of one key each, every leaf under a node of its own. The
+/// keys are references to one string of `len` bytes that each become 3 bytes of text.
+fn shared_key_leaves_pdf(n: usize, len: usize) -> Vec<u8> {
+    let kids: String = (0..n).map(|i| format!("{} 0 R ", 2 * i + 4)).collect();
+    let mut key = b"(".to_vec();
+    key.resize(len + 1, 0x80);
+    key.push(b')');
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Kids [{kids}] >> >> >>")
+            .into_bytes(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        key,
+    ];
+    for i in 0..n {
+        objects.push(format!("<< /Kids [{} 0 R] /Limits [(a) (b)] >>", 2 * i + 5).into_bytes());
+        objects.push(b"<< /Names [3 0 R null] /Limits [(a) (b)] >>".to_vec());
+    }
+    classic_pdf(&objects, "")
 }
 
 /// A page tree root whose `/Resources` hold `n` entries (under `/Encoding`, which validation
@@ -606,8 +624,62 @@ fn shared_forms_pdf(forms: usize, pages: usize) -> Vec<u8> {
     classic_pdf(&objects, "")
 }
 
+/// A page with an unfiltered 8-bit gray image of `w` x `h` bytes, which the optimizer hashes.
+fn big_image_pdf(w: usize, h: usize) -> Vec<u8> {
+    let mut image = format!(
+        "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+        w * h
+    )
+    .into_bytes();
+    image.resize(image.len() + w * h, 0);
+    image.extend_from_slice(b"\nendstream");
+    classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /Im0 4 0 R >> >> >>".to_vec(),
+            image,
+        ],
+        "",
+    )
+}
+
+/// An info dictionary whose text entries all refer to one string of `n` times the byte `b`.
+fn info_strings_pdf(n: usize, b: u8) -> Vec<u8> {
+    let mut text = b"(".to_vec();
+    text.resize(n + 1, b);
+    text.push(b')');
+    classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_vec(),
+            b"<< /Title 5 0 R /Author 5 0 R /Subject 5 0 R /Creator 5 0 R /Producer 5 0 R \
+               /Keywords 5 0 R /Foo 5 0 R >>"
+                .to_vec(),
+            text,
+        ],
+        "/Info 4 0 R",
+    )
+}
+
+/// An info dictionary whose `Keywords` are `n` short keywords.
+fn keywords_pdf(n: usize) -> Vec<u8> {
+    let keywords: Vec<_> = (0..n).map(|i| format!("{i:x}")).collect();
+    classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_vec(),
+            format!("<< /Keywords ({}) >>", keywords.join(",")).into_bytes(),
+        ],
+        "/Info 4 0 R",
+    )
+}
+
 #[test]
 fn heap_peak_stays_within_max_alloc_plus_slack() {
+    let _serial = serial();
     let small = [
         "test.pdf",
         "testWithText.pdf",
@@ -710,6 +782,27 @@ fn heap_peak_stays_within_max_alloc_plus_slack() {
         &name_tree_pdf(600_000),
         256 << 20,
     );
+    // The same with 100 references to one key of 1 MB.
+    check(
+        "name tree with a shared key",
+        "read_and_validate",
+        op_read_and_validate,
+        &shared_key_name_tree_pdf(100, 1_000_000),
+        64 << 20,
+    );
+    // The same with a leaf for each reference, whose text is 3 times as long: each leaf and the node
+    // above it keep a first and a last key too.
+    let leaves = shared_key_leaves_pdf(100, 1_000_000);
+    for max_alloc in [64 << 20, 256 << 20, 1 << 30] {
+        check(
+            "name tree leaves with a shared key",
+            "read_and_validate",
+            op_read_and_validate,
+            &leaves,
+            max_alloc,
+        );
+    }
+    drop(leaves);
     // Validation's working copies of a catalog of 400,000 entries (about 50 MB), at a limit just
     // above the read's peak: the working-copy reserve refuses them before they are made.
     let catalog = big_catalog_dict_pdf(400_000);
@@ -746,6 +839,14 @@ fn heap_peak_stays_within_max_alloc_plus_slack() {
             max_alloc,
         );
     }
+    // The optimizer hashes the 20 MB of an image to find duplicates; the document fits the limit once.
+    check(
+        "big image",
+        "read_validate_and_optimize",
+        op_read_validate_and_optimize,
+        &big_image_pdf(5_000, 4_000),
+        24 << 20,
+    );
     // 8 pages that share an array of 100,000 annotation references (6.4 MB of parse estimate):
     // each page keeps a record and a slot of the cleaned array per entry, about 6 MB a page.
     check(
@@ -772,6 +873,32 @@ fn heap_peak_stays_within_max_alloc_plus_slack() {
         &shared_forms_pdf(1_000, 1_500),
         8 << 20,
     );
+    // The keyword list of the info dictionary: 1,000,000 strings of a 6 MB string, which the table
+    // keeps.
+    check(
+        "info keywords",
+        "read_and_validate",
+        op_read_and_validate,
+        &keywords_pdf(1_000_000),
+        48 << 20,
+    );
+    // The title, author, subject, creator, producer and keywords: one string of 10 MB, which the
+    // table keeps as a text of its own for each.
+    // Each byte of the string becomes 2 or 3 bytes of text.
+    for (b, max_alloc) in [
+        (0xe9, 64 << 20),
+        (0xe9, 96 << 20),
+        (0x80, 128 << 20),
+        (0x80, 256 << 20),
+    ] {
+        check(
+            "info strings",
+            "read_and_validate",
+            op_read_and_validate,
+            &info_strings_pdf(10_000_000, b),
+            max_alloc,
+        );
+    }
     // Two documents on one shared ledger of `max` bytes: each alone fits, both do not, so the
     // second read fails and the heap of both stays within `max`.
     let doc = huge_array_pdf(200_000);
@@ -799,4 +926,200 @@ fn heap_peak_stays_within_max_alloc_plus_slack() {
     );
     drop(first);
     assert_eq!(mem.used(), 0);
+}
+
+/// Rows `(type, field 2, field 3)` of an uncompressed xref stream (`/W [1 4 1]`, its own object
+/// is number 3) behind `f`, which holds the objects 1 (the catalog) and 2.
+fn with_xref_stream(mut f: Vec<u8>, rows: &[(u8, usize, u8)], trailer: &str) -> Vec<u8> {
+    let find = |n: &[u8]| f.windows(n.len()).position(|w| w == n).unwrap();
+    let at = f.len();
+    let mut all = vec![
+        (0, 0, 0),
+        (1, find(b"1 0 obj"), 0),
+        (1, find(b"2 0 obj"), 0),
+        (1, at, 0),
+    ];
+    all.extend_from_slice(rows);
+    f.extend_from_slice(
+        format!(
+            "3 0 obj\n<< /Type /XRef /Size {} /W [1 4 1] /Root 1 0 R {trailer} /Length {} >>\nstream\n",
+            all.len(),
+            6 * all.len()
+        )
+        .as_bytes(),
+    );
+    for (kind, a, b) in all {
+        f.push(kind);
+        f.extend_from_slice(&(a as u32).to_be_bytes());
+        f.push(b);
+    }
+    f.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    f
+}
+
+/// The catalog (object 1) and an empty page root (object 2).
+fn empty_document() -> Vec<u8> {
+    b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+      2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
+        .to_vec()
+}
+
+/// 200 table entries give the offset of one object stream of 50,000 objects: each keeps the
+/// offsets of its objects (320 MB in all).
+#[test]
+fn object_stream_offsets_are_charged() {
+    let _serial = serial();
+    let mut f = empty_document();
+    let at = f.len();
+    let prolog = "0 0 ".repeat(50_000);
+    f.extend_from_slice(
+        format!(
+            "4 0 obj\n<< /Type /ObjStm /N 50000 /First {} /Length {} >>\nstream\n{prolog}null\nendstream\nendobj\n",
+            prolog.len(),
+            prolog.len() + 4
+        )
+        .as_bytes(),
+    );
+    let mut rows = vec![(1, at, 0); 200];
+    rows.extend((4..204).map(|stm| (2, stm, 0)));
+    check(
+        "object stream offsets",
+        "read",
+        op_read,
+        &with_xref_stream(f, &rows, ""),
+        64 << 20,
+    );
+}
+
+/// A hint stream dictionary with a 2 MB key above 90 nested arrays: the path that an error would
+/// name is not built at every level.
+#[test]
+fn hint_stream_paths_are_bounded() {
+    let _serial = serial();
+    let mut hint = b"<< /Length 0 /".to_vec();
+    hint.resize(hint.len() + (2 << 20), b'k');
+    hint.extend_from_slice(&b"[".repeat(90));
+    hint.extend_from_slice(&b"]".repeat(90));
+    hint.extend_from_slice(b">>\nstream\n\nendstream");
+    let objects = |at: usize| {
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+            hint.clone(),
+            format!("<< /Linearized 1 /H [{at} 1] >>").into_bytes(),
+        ]
+    };
+    let at = empty_document().len();
+    check(
+        "hint stream path",
+        "read",
+        op_read,
+        &classic_pdf(&objects(at), ""),
+        64 << 20,
+    );
+}
+
+/// The 256 widths that the writer adds to each standard font of a PDF 2.0 file.
+#[test]
+fn core_font_widths_are_charged() {
+    let _serial = serial();
+    let mut fonts = b"[".to_vec();
+    fonts.extend(b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".repeat(20_000));
+    fonts.push(b']');
+    let mut f = classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R /Extra 3 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+            fonts,
+        ],
+        "",
+    );
+    f[..8].copy_from_slice(b"%PDF-2.0");
+    check(
+        "core fonts",
+        "write_context",
+        op_write_context,
+        &f,
+        128 << 20,
+    );
+}
+
+/// An older xref section that does not fit `max_alloc`: a repair would find only the objects
+/// outside of object streams, and lose object 5 without an error.
+#[test]
+fn an_xref_stream_over_max_alloc_is_not_repaired() {
+    let _serial = serial();
+    let mut f = empty_document();
+    let old = f.len();
+    let z = zlib_zeros(600_000 * 7);
+    f.extend_from_slice(
+        format!(
+            "6 0 obj\n<< /Type /XRef /Size 600000 /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length {} >>\nstream\n",
+            z.len()
+        )
+        .as_bytes(),
+    );
+    f.extend_from_slice(&z);
+    f.extend_from_slice(b"\nendstream\nendobj\n");
+    let stm = f.len();
+    f.extend_from_slice(
+        b"4 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Length 12 >>\nstream\n5 0 << /A 1 >>\nendstream\nendobj\n",
+    );
+    let f = with_xref_stream(f, &[(1, stm, 0), (2, 4, 0)], &format!("/Prev {old}"));
+
+    let cancel = AtomicBool::new(false);
+    let ctx = api::read(&f, &Config::default(), &cancel).unwrap();
+    assert!(ctx.xref.table.contains_key(&5));
+    drop(ctx);
+
+    let cfg = Config {
+        limits: Limits {
+            max_alloc: 3 << 20,
+            ..Limits::default()
+        },
+        ..Config::default()
+    };
+    match api::read(&f, &cfg, &cancel) {
+        Ok(ctx) => assert!(ctx.xref.table.contains_key(&5), "object 5 is lost"),
+        Err(e) => assert!(matches!(e.root(), Error::Alloc { .. }), "{e}"),
+    }
+}
+
+/// The names that the optimizer qualifies with the names of the forms around them (`a.b.c`) grow
+/// with the nesting, so they count against `max_alloc` too: 90 nested form XObjects with names of
+/// 64 KiB (6 MB) need no 500 MB.
+#[test]
+fn qualified_names_of_nested_forms_stay_within_max_alloc() {
+    let _serial = serial();
+    const FORMS: usize = 90;
+    let name = "n".repeat(64 << 10);
+    let resources = |i: usize| format!("/Resources << /XObject << /{name} {i} 0 R >> >>");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {} >>",
+            resources(4)
+        ),
+    ];
+    // No two forms have the same length, so none is compared with the others.
+    for i in 0..FORMS {
+        let inner = if i + 1 < FORMS {
+            resources(i + 5)
+        } else {
+            String::new()
+        };
+        objects.push(format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length {i} {inner} >>\n\
+             stream\n{}\nendstream",
+            " ".repeat(i)
+        ));
+    }
+    check(
+        "nested forms",
+        "read_validate_and_optimize",
+        op_read_validate_and_optimize,
+        &classic_pdf(&objects, ""),
+        128 << 20,
+    );
 }

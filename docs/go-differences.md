@@ -10,6 +10,15 @@ to match yet.
 - **`/Encrypt` that is not an indirect reference.** pdf-go ignores a dictionary written directly in
   the trailer and reads the file as if it is not encrypted, so a write can drop `/Encrypt` and keep
   the ciphertext. pdf-rs refuses the file (`Error::UnsupportedEncryption`).
+- **An object number of 2^63 - 1.** A repair can find one. No number is left for a new object: Go's
+  next number wraps to a negative one. pdf-rs refuses the file (`Error::XRefObjectRange`), and also a
+  file with object 2^63 - 2 when a new object is added.
+
+## Output
+
+- **Generations over 65535.** pdf-go writes the third field of the xref stream with 2 bytes and lets
+  a larger generation (of a repaired file) overflow it, which shifts every row behind it. pdf-rs
+  widens the field (and the second one) to the largest value. Other files have the same bytes.
 
 ## API
 
@@ -62,6 +71,26 @@ to match yet.
 - `max_recursion_depth` above 256 (`config::MAX_RECURSION_DEPTH_CEILING`, the parser's `MAX_NESTING`) acts as 256,
   because the native recursions (page tree, outlines, number trees, forms, optimize, write) share a fixed stack
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
+- A stream read without a length charges the object read budget for every byte up to `endstream`.
+  Go charges the data without the end of line bytes at its end, so a stream of newlines costs
+  nothing each time it is read. `max_stream_total_bytes` counts as Go does.
+  A read that finds no `endstream` is charged too; Go charges nothing and reads the rest of the
+  input again for each such stream it repairs. A damaged file with many of them ends in
+  `object read budget exceeded` here.
+- The repair of a cross-reference table ends at the first `object read budget exceeded`. Go skips
+  that object and scans on, and the read fails with the same error later.
+- `Error::Alloc`, `Error::OutOfMemory` and `Error::Cancelled` never start a repair: it cannot find
+  the objects in object streams, so they would be lost without an error.
+- The walk that marks the objects of a duplicate font or image counts a direct dictionary or array as a level of
+  `max_recursion_depth`, as the comparison of two objects does. Go counts only the references, so a graph of deeply
+  nested direct objects is `Sentinel::MaxRecursionDepth` here, and so is a long chain of references that sit in direct
+  arrays or dictionaries (at the default of 100, more than 50 objects `<< /N [n 0 R] >>` in a row; Go takes 100).
+- A qualified resource name (`Fm0.Fm1.Im0`) in an error message of the optimizer is cut after 4 KiB and ends in
+  `...`; Go prints it whole.
+- Validation also limits the stack of the levels that all its recursions have open together
+  (`MAX_NESTED_STACK`, 1568 KiB at a fixed cost per level of 1 to 3.75 KiB), with the same error: one
+  kind of graph can nest in another (a page tree, its resources, a form in them, its annotations'
+  actions), each within its own limit. At the default depth limit the graphs that can nest stay below it.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 
@@ -95,6 +124,22 @@ tables and decode, baseline and progressive scans, restarts, IDCT, colour conver
 calls jpeg-rs to decode. CMYK and Adobe YCCK JPEGs, and Go's non-standard ("flex") sampling
 factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` text and classes
 `jpeg/format`/`jpeg/unsupported`; none of them is a known gap.
+
+## Validation
+
+- **`GoTo3DView` target.** The action checks that its target annotation (`TA`) is a 3D annotation
+  before it validates that annotation, not after. In Go the target can be the widget that holds the
+  action, which overflows the stack. A valid file gives the same result; an invalid one can name
+  another entry in its error.
+- **Outline cycles.** The repair of an item list can link an item to one that leads back to it. Go
+  then walks the cycle for ever; here the outline is removed, as for other items that cannot be
+  repaired.
+- **Shared masks.** An image that other images share as `Mask`, `SMask` or `Alternates` is
+  validated once per pass (again on a deeper path, for the depth limit). Go validates it once per
+  path to it, which doubles with each level.
+- **Repairs.** Relaxed validation drops a name tree node, an appearance, a page label tree or a font
+  that fails. It never does so because the call was cancelled or `max_alloc` was reached: the call
+  fails.
 
 ## Fonts
 
@@ -164,10 +209,14 @@ changes nothing in the read, validate and optimize passes here.
   `fillRadioButtons`, the first decoded match for the legacy match. A `FillFonts` key that matches
   the font of a `DA` by prefix is the first in byte order, and the Roboto object of the document
   that an update reuses is the one of the lowest number.
+- **Radio state names that are not UTF-8.** The export gives such a name with U+FFFD, so the fill takes that text
+  for the state it came from. If it is the text of the current `V`, nothing changes. Else the first state with that
+  text is chosen, if no state has exactly that name. Two states with the same text cannot be told apart. Go compares
+  the bytes.
 - **The form font cache.** Go's `CacheFormFonts` writes `FormFontObjects`, which the fill never
   reads: `ensureUTF8FormFont` reads the `FontObjects` of the optimization. So the optimization
   keeps only the Roboto object of `FontObjects` on the context, and `cache_form_fonts` is still
-  dropped.
+  dropped. It registers a font once, however many names refer to it, and takes the cancel flag.
 - **Appearance streams.** A stream over 16 MiB is an error (Go has no cap). An existing appearance
   is rewritten only if its filter is Flate or it has none; another filter is
   `Error::UnsupportedFilter` (Go encodes it).

@@ -105,7 +105,7 @@ struct SingleOutputFunctions {
 impl SingleOutputFunctions {
     fn validate(&mut self, v: &mut Validator<'_>, o: &Object, depth: u64) -> Result<(), Error> {
         v.check()?;
-        v.x.check_recursion_depth("shading function outputs", depth)?;
+        let _level = v.enter_level("shading function outputs", depth)?;
         let identity = function_object_identity(o);
         if identity > 0 && self.checked.contains(&identity) {
             return Ok(());

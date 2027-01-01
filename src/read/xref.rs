@@ -371,7 +371,8 @@ fn parse_trailer_info(x: &mut XRefTable, d: &Dict) {
 /// a PDF 2.0 file, and is dropped from older ones.
 ///
 /// # Errors
-/// [`Error::Panic`] where Go dereferences a nil header version.
+/// [`Error::Panic`] where Go dereferences a nil header version, [`Error::XRefObjectRange`] when
+/// no object number is left.
 pub fn materialize_direct_info_dict(x: &mut XRefTable) -> Result<(), Error> {
     if x.direct_info_dict.is_none() {
         return Ok(());
@@ -383,20 +384,21 @@ pub fn materialize_direct_info_dict(x: &mut XRefTable) -> Result<(), Error> {
     let Some(info_dict) = x.direct_info_dict.take() else {
         return Ok(());
     };
+    let next = |nr: i64| nr.checked_add(1).ok_or(Error::XRefObjectRange);
     let size = match x.size {
         Some(s) => s,
         // All existing objects have been read; allocate beyond their highest object number.
-        None => x.max_obj_nr.saturating_add(1),
+        None => next(x.max_obj_nr)?,
     };
 
     let mut obj_nr = size;
     while x.table.contains_key(&obj_nr) {
-        obj_nr = obj_nr.saturating_add(1);
+        obj_nr = next(obj_nr)?;
     }
     let mut entry = Entry::gen0(Object::Dict(info_dict));
     entry.ref_count = 1;
     x.table.insert(obj_nr, entry);
-    x.size = Some(obj_nr.saturating_add(1));
+    x.size = Some(next(obj_nr)?);
     if obj_nr > x.max_obj_nr {
         x.max_obj_nr = obj_nr;
     }

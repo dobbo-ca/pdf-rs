@@ -17,17 +17,18 @@
 //! None: [`validate_file_specification_or_form_object`] calls `xobject::validate_xobject_type` and
 //! `xobject::validate_form_stream_dict` (WP 19).
 
-use super::Validator;
 use super::object::{
     OPTIONAL, REQUIRED, dict_entry_context, object_context, validate_boolean_entry,
     validate_date_entry, validate_dict_entry, validate_entry, validate_integer_entry,
     validate_name_entry, validate_stream_dict_entry, validate_stream_dict_for_object,
     validate_string_array_entry, validate_string_entry,
 };
+use super::{Validator, check_cancel};
 use crate::error::Error;
 use crate::model::deref::type_name;
 use crate::model::{Version, XRefTable};
 use crate::object::{Dict, Object, StreamDict};
+use std::sync::atomic::AtomicBool;
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -449,13 +450,18 @@ fn validate_file_spec_dict_entry_ef_dict(x: &mut XRefTable, ef: &Dict) -> Result
 }
 
 /// `validateRFDictFilesArray`: pairs of an embedded file stream and a description string.
-fn validate_rf_dict_files_array(x: &mut XRefTable, a: &[Object]) -> Result<(), Error> {
+fn validate_rf_dict_files_array(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    a: &[Object],
+) -> Result<(), Error> {
     if !a.len().is_multiple_of(2) {
         return Err(Error::Validation(
             "related files array: corrupt length".to_string(),
         ));
     }
     for (k, v) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         let missing = || Error::Validation(format!("related files array[{k}]: missing entry"));
         if v.is_null() {
             return Err(missing());
@@ -488,6 +494,7 @@ fn validate_rf_dict_files_array(x: &mut XRefTable, a: &[Object]) -> Result<(), E
 /// `validateFileSpecDictEntriesEFAndRF`: `EF` only, or `EF` and `RF`.
 fn validate_file_spec_dict_entries_ef_and_rf(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     ef: &Dict,
     rf: Option<&Dict>,
 ) -> Result<(), Error> {
@@ -514,7 +521,7 @@ fn validate_file_spec_dict_entries_ef_and_rf(
         let Some(a) = a else {
             continue;
         };
-        validate_rf_dict_files_array(x, &a)
+        validate_rf_dict_files_array(x, cancel, &a)
             .map_err(|e| e.context(format!("related files dict: entry {key}")))?;
     }
     Ok(())
@@ -524,6 +531,7 @@ fn validate_file_spec_dict_entries_ef_and_rf(
 /// `Type` that `EF`, `EP` or `RF` make required.
 fn validate_file_spec_dict_ef_and_rf(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     has_ep: bool,
@@ -541,7 +549,7 @@ fn validate_file_spec_dict_ef_and_rf(
         Some(&|s: &[u8]| s == b"Filespec" || s == b"FileSpec" || s == b"F"),
     )?;
     if let Some(ef) = ef {
-        validate_file_spec_dict_entries_ef_and_rf(x, &ef, rf.as_ref())?;
+        validate_file_spec_dict_entries_ef_and_rf(x, cancel, &ef, rf.as_ref())?;
     }
     Ok(())
 }
@@ -585,6 +593,7 @@ fn is_second_class_name(s: &str) -> bool {
 /// `validateFileSpecDictPart2` (7.11.3).
 fn validate_file_spec_dict_part2(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
 ) -> Result<(), Error> {
@@ -602,7 +611,7 @@ fn validate_file_spec_dict_part2(
     // EP, optional, encrypted payload dict, since 2.0.
     let ep = validate_dict_entry(x, d, dict_name, "EP", OPTIONAL, Version::V20, None)?;
     let has_ep = ep.is_some_and(|ep| !ep.is_empty());
-    validate_file_spec_dict_ef_and_rf(x, d, dict_name, has_ep)?;
+    validate_file_spec_dict_ef_and_rf(x, cancel, d, dict_name, has_ep)?;
     validate_string_entry(x, d, dict_name, "Desc", OPTIONAL, Version::V10, None)?;
     // CI, optional, collection item dict.
     validate_dict_entry(x, d, dict_name, "CI", OPTIONAL, Version::V17, None)?;
@@ -636,17 +645,21 @@ fn validate_file_spec_dict_part2(
 }
 
 /// `validateFileSpecDict` (7.11.3).
-fn validate_file_spec_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_file_spec_dict(x: &mut XRefTable, cancel: &AtomicBool, d: &Dict) -> Result<(), Error> {
     let dict_name = "fileSpecDict";
     validate_file_spec_dict_part1(x, d, dict_name)?;
-    validate_file_spec_dict_part2(x, d, dict_name)
+    validate_file_spec_dict_part2(x, cancel, d, dict_name)
 }
 
 /// `validateFileSpecification` (7.11): the file specification `o` is or refers to, dereferenced.
 ///
 /// # Errors
 /// [`Error::Validation`] and the errors of the lookups.
-pub fn validate_file_specification(x: &mut XRefTable, o: &Object) -> Result<Object, Error> {
+pub fn validate_file_specification(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    o: &Object,
+) -> Result<Object, Error> {
     let context = object_context("file specification", Some(o));
     let target = x
         .dereference(o)
@@ -655,7 +668,8 @@ pub fn validate_file_specification(x: &mut XRefTable, o: &Object) -> Result<Obje
     match &target {
         Object::String(_) | Object::Hex(_) => {}
         Object::Dict(d) => {
-            validate_file_spec_dict(x, d).map_err(|e| e.context(format!("{context} dict")))?;
+            validate_file_spec_dict(x, cancel, d)
+                .map_err(|e| e.context(format!("{context} dict")))?;
         }
         other => {
             return Err(Error::Validation(format!(
@@ -674,9 +688,10 @@ pub fn validate_file_specification(x: &mut XRefTable, o: &Object) -> Result<Obje
 /// As [`validate_file_specification`].
 pub fn validate_file_specification_without_link_collection(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     o: &Object,
 ) -> Result<Object, Error> {
-    validate_file_specification(x, o)
+    validate_file_specification(x, cancel, o)
 }
 
 /// `validateURLSpecification` (7.11.4): a dictionary with the file system `URL` and a URL.
@@ -726,6 +741,7 @@ pub fn validate_url_specification(x: &mut XRefTable, o: &Object) -> Result<Objec
 /// [`Error::Validation`] and the errors of the lookups, with the entry as context.
 pub fn validate_file_spec_entry(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -742,7 +758,7 @@ pub fn validate_file_spec_entry(
     x.validate_version("fileSpec", since)
         .map_err(|e| e.context(context.clone()))?;
     let raw = raw.unwrap_or(Object::Null);
-    validate_file_specification(x, &raw)
+    validate_file_specification(x, cancel, &raw)
         .map(Some)
         .map_err(|e| e.context(context))
 }
@@ -813,7 +829,7 @@ pub fn validate_file_specification_or_form_object(
             Ok(false)
         }
         Object::Dict(_) | Object::String(_) | Object::Hex(_) => {
-            validate_file_specification(v.x, obj)?;
+            validate_file_specification(v.x, v.cancel, obj)?;
             Ok(true)
         }
         other => Err(Error::Validation(format!(
@@ -964,14 +980,31 @@ mod tests {
     #[test]
     fn simple_file_specifications() {
         let mut x = table();
-        assert!(validate_file_specification(&mut x, &Object::string("a.pdf")).is_ok());
-        assert!(validate_file_specification(&mut x, &Object::Integer(1)).is_err());
+        assert!(
+            validate_file_specification(&mut x, &AtomicBool::new(false), &Object::string("a.pdf"))
+                .is_ok()
+        );
+        assert!(
+            validate_file_specification(&mut x, &AtomicBool::new(false), &Object::Integer(1))
+                .is_err()
+        );
         let d = dict(&[("F", Object::string("a.pdf"))]);
-        assert!(validate_file_specification(&mut x, &Object::Dict(d)).is_ok());
+        assert!(
+            validate_file_specification(&mut x, &AtomicBool::new(false), &Object::Dict(d)).is_ok()
+        );
         // F is required without UF, DOS, Mac and Unix.
-        assert!(validate_file_specification(&mut x, &Object::Dict(Dict::default())).is_err());
+        assert!(
+            validate_file_specification(
+                &mut x,
+                &AtomicBool::new(false),
+                &Object::Dict(Dict::default())
+            )
+            .is_err()
+        );
         let uf = dict(&[("UF", Object::string("a.pdf"))]);
-        assert!(validate_file_specification(&mut x, &Object::Dict(uf)).is_ok());
+        assert!(
+            validate_file_specification(&mut x, &AtomicBool::new(false), &Object::Dict(uf)).is_ok()
+        );
     }
 
     #[test]
@@ -981,10 +1014,20 @@ mod tests {
             ("FS", Object::name("URL")),
             ("F", Object::string("https://example.com/a")),
         ]);
-        assert!(validate_file_specification(&mut x, &Object::Dict(good.clone())).is_ok());
+        assert!(
+            validate_file_specification(
+                &mut x,
+                &AtomicBool::new(false),
+                &Object::Dict(good.clone())
+            )
+            .is_ok()
+        );
         assert!(is_url_file_specification(&mut x, &Object::Dict(good)));
         let bad = dict(&[("FS", Object::name("URL")), ("F", Object::string("a b"))]);
-        assert!(validate_file_specification(&mut x, &Object::Dict(bad)).is_err());
+        assert!(
+            validate_file_specification(&mut x, &AtomicBool::new(false), &Object::Dict(bad))
+                .is_err()
+        );
 
         assert!(validate_url_specification(&mut x, &Object::Dict(Dict::default())).is_err());
         let spec = dict(&[
@@ -1018,25 +1061,59 @@ mod tests {
             ("F", Object::string("a.txt")),
             ("EF", Object::Dict(ef)),
         ]);
-        assert!(validate_file_specification(&mut x, &Object::Dict(spec.clone())).is_ok());
+        assert!(
+            validate_file_specification(
+                &mut x,
+                &AtomicBool::new(false),
+                &Object::Dict(spec.clone())
+            )
+            .is_ok()
+        );
         assert!(is_embedded_file_specification(&mut x, &Object::Dict(spec)));
 
         let bad_key = dict(&[
             ("F", Object::string("a.txt")),
             ("EF", Object::Dict(dict(&[("X", Object::Null)]))),
         ]);
-        assert!(validate_file_specification(&mut x, &Object::Dict(bad_key)).is_err());
+        assert!(
+            validate_file_specification(&mut x, &AtomicBool::new(false), &Object::Dict(bad_key))
+                .is_err()
+        );
     }
 
     #[test]
     fn file_spec_entry_returns_the_specification() {
         let mut x = table();
         let d = dict(&[("F", Object::string("a.pdf"))]);
-        let f = validate_file_spec_entry(&mut x, &d, "GoToR", "F", REQUIRED, Version::V11);
+        let f = validate_file_spec_entry(
+            &mut x,
+            &AtomicBool::new(false),
+            &d,
+            "GoToR",
+            "F",
+            REQUIRED,
+            Version::V11,
+        );
         assert!(matches!(f, Ok(Some(Object::String(_)))));
-        let none = validate_file_spec_entry(&mut x, &d, "GoToR", "X", OPTIONAL, Version::V11);
+        let none = validate_file_spec_entry(
+            &mut x,
+            &AtomicBool::new(false),
+            &d,
+            "GoToR",
+            "X",
+            OPTIONAL,
+            Version::V11,
+        );
         assert!(matches!(none, Ok(None)));
-        let missing = validate_file_spec_entry(&mut x, &d, "GoToR", "X", REQUIRED, Version::V11);
+        let missing = validate_file_spec_entry(
+            &mut x,
+            &AtomicBool::new(false),
+            &d,
+            "GoToR",
+            "X",
+            REQUIRED,
+            Version::V11,
+        );
         assert!(missing.is_err());
     }
 }

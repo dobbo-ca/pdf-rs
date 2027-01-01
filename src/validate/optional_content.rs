@@ -8,17 +8,18 @@
 //! * A cycle in a visibility expression is an [`Error::Validation`] (Go has a plain error value
 //!   that nothing tests for).
 
-use super::Validator;
 use super::object::{
     OPTIONAL, REQUIRED, object_context, validate_array_entry, validate_dict_entry, validate_entry,
     validate_ind_ref_array_entry, validate_name_array_entry, validate_name_entry,
     validate_string_entry,
 };
+use super::{Validator, check_cancel};
 use crate::error::Error;
 use crate::model::deref::type_name;
 use crate::model::{Version, XRefTable};
 use crate::object::{Dict, Object};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -36,8 +37,8 @@ fn member_of(s: &[u8], set: &[&str]) -> bool {
 
 /// `visibilityExpressionTraversal`: the expressions on the path being validated, and the depth
 /// each expression was validated at.
-#[derive(Default)]
-struct VisibilityTraversal {
+struct VisibilityTraversal<'a> {
+    cancel: &'a AtomicBool,
     ancestors: BTreeSet<i64>,
     validated: BTreeMap<i64, u64>,
 }
@@ -50,7 +51,15 @@ fn visibility_expression_identity(o: &Object) -> i64 {
     }
 }
 
-impl VisibilityTraversal {
+impl<'a> VisibilityTraversal<'a> {
+    fn new(cancel: &'a AtomicBool) -> VisibilityTraversal<'a> {
+        VisibilityTraversal {
+            cancel,
+            ancestors: BTreeSet::new(),
+            validated: BTreeMap::new(),
+        }
+    }
+
     /// `enter`.
     fn enter(&mut self, obj_nr: i64) -> Result<(), Error> {
         if obj_nr <= 0 {
@@ -101,16 +110,24 @@ impl VisibilityTraversal {
         path: &str,
         depth: u64,
     ) -> Result<(), Error> {
+        check_cancel(self.cancel)?;
+        let identity = visibility_expression_identity(raw);
+        if self.already_validated(identity, depth) {
+            return Ok(());
+        }
         let o = x
             .dereference(raw)
             .map_err(|e| e.context(format!("{path}: dereference operand")))?
             .clone();
         match o {
-            Object::Dict(d) => validate_optional_content_group_dict(x, &d, Version::V15)
-                .map_err(|e| e.context(path.to_string())),
-            Object::Array(a) => {
-                self.validate_array(x, &a, visibility_expression_identity(raw), path, depth)
+            Object::Dict(d) => {
+                validate_optional_content_group_dict(x, &d, Version::V15)
+                    .map_err(|e| e.context(path.to_string()))?;
+                // A group has no operands: it is valid at every depth.
+                self.mark_validated(identity, u64::MAX);
+                Ok(())
             }
+            Object::Array(a) => self.validate_array(x, &a, identity, path, depth),
             other => Err(Error::Validation(format!(
                 "{path}: expected optional content group or visibility expression, got {}",
                 type_name(&other)
@@ -195,7 +212,11 @@ fn visibility_expression_cardinality(
 }
 
 /// `validateVisibilityExpressionEntry`: the `VE` entry of a membership dictionary.
-fn validate_visibility_expression_entry(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_visibility_expression_entry(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     const DICT_NAME: &str = "OCMDict";
     const ENTRY_NAME: &str = "VE";
     let identity = d
@@ -205,7 +226,7 @@ fn validate_visibility_expression_entry(x: &mut XRefTable, d: &Dict) -> Result<(
     else {
         return Ok(());
     };
-    VisibilityTraversal::default().validate_array(x, &a, identity, "OCMDict.VE", 0)
+    VisibilityTraversal::new(cancel).validate_array(x, &a, identity, "OCMDict.VE", 0)
 }
 
 /// `validateOptionalContentGroupIntent` (8.11.2.1): a name or an array of names, each `View`,
@@ -336,6 +357,7 @@ pub fn validate_optional_content_group_dict(
 /// content groups (null elements and null groups are skipped).
 fn validate_optional_content_group_array(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     dict_entry: &str,
@@ -347,6 +369,7 @@ fn validate_optional_content_group_array(
         return Ok(());
     };
     for (i, v) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         if v.is_null() {
             continue;
         }
@@ -371,6 +394,7 @@ fn validate_optional_content_group_array(
 /// of groups.
 fn validate_ocgs(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -397,20 +421,21 @@ fn validate_ocgs(
         Object::Dict(d1) => {
             validate_optional_content_group_dict(x, &d1, since).map_err(|e| e.context(context))
         }
-        _ => validate_optional_content_group_array(x, d, dict_name, entry_name, since),
+        _ => validate_optional_content_group_array(x, cancel, d, dict_name, entry_name, since),
     }
 }
 
 /// `validateOptionalContentMembershipDict` (8.11.2.2).
 fn validate_optional_content_membership_dict(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     since: Version,
 ) -> Result<(), Error> {
     let dict_name = "OCMDict";
 
     // OCGs, optional, dict or array
-    validate_ocgs(x, d, dict_name, "OCGs", since).map_err(at(dict_name, "OCGs"))?;
+    validate_ocgs(x, cancel, d, dict_name, "OCGs", since).map_err(at(dict_name, "OCGs"))?;
 
     // P, optional, name
     validate_name_entry(
@@ -425,7 +450,7 @@ fn validate_optional_content_membership_dict(
     .map_err(at(dict_name, "P"))?;
 
     // VE, optional, array, since V1.6
-    validate_visibility_expression_entry(x, d).map_err(at(dict_name, "VE"))
+    validate_visibility_expression_entry(x, cancel, d).map_err(at(dict_name, "VE"))
 }
 
 /// `validateOptionalContent`: the optional content entry `entry_name` of `d` (`OC` of an
@@ -435,6 +460,7 @@ fn validate_optional_content_membership_dict(
 /// [`Error::Validation`] and the errors of the lookups.
 pub fn validate_optional_content(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -463,12 +489,13 @@ pub fn validate_optional_content(
     if t.as_deref() == Some(b"OCG".as_slice()) {
         return validate_optional_content_group_dict(x, &d1, since).map_err(|e| e.context(context));
     }
-    validate_optional_content_membership_dict(x, &d1, since).map_err(|e| e.context(context))
+    validate_optional_content_membership_dict(x, cancel, &d1, since).map_err(|e| e.context(context))
 }
 
 /// `validateUsageApplicationDict` (8.11.4.4).
 fn validate_usage_application_dict(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     since: Version,
 ) -> Result<(), Error> {
@@ -487,7 +514,7 @@ fn validate_usage_application_dict(
     .map_err(at(dict_name, "Event"))?;
 
     // OCGs, optional, array of content groups
-    validate_optional_content_group_array(x, d, dict_name, "OCGs", since)
+    validate_optional_content_group_array(x, cancel, d, dict_name, "OCGs", since)
         .map_err(at(dict_name, "OCGs"))?;
 
     // Category, required, array of names
@@ -499,6 +526,7 @@ fn validate_usage_application_dict(
 /// `validateUsageApplicationDictArray`.
 fn validate_usage_application_dict_array(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     dict_entry: &str,
@@ -511,6 +539,7 @@ fn validate_usage_application_dict_array(
         return Ok(());
     };
     for (i, v) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         if v.is_null() {
             continue;
         }
@@ -522,7 +551,8 @@ fn validate_usage_application_dict_array(
         let Some(usage) = usage else {
             continue;
         };
-        validate_usage_application_dict(x, &usage, since).map_err(|e| e.context(context))?;
+        validate_usage_application_dict(x, cancel, &usage, since)
+            .map_err(|e| e.context(context))?;
     }
     Ok(())
 }
@@ -531,6 +561,7 @@ fn validate_usage_application_dict_array(
 /// `OFF` unless it is `OFF`.
 fn validate_optional_content_config_base_state(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     since: Version,
@@ -552,12 +583,12 @@ fn validate_optional_content_config_base_state(
     };
     if base_state != b"ON" {
         // ON, optional, content group array
-        validate_optional_content_group_array(x, d, dict_name, "ON", since)
+        validate_optional_content_group_array(x, cancel, d, dict_name, "ON", since)
             .map_err(at(dict_name, "ON"))?;
     }
     if base_state != b"OFF" {
         // OFF, optional, content group array
-        validate_optional_content_group_array(x, d, dict_name, "OFF", since)
+        validate_optional_content_group_array(x, cancel, d, dict_name, "OFF", since)
             .map_err(at(dict_name, "OFF"))?;
     }
     Ok(())
@@ -566,6 +597,7 @@ fn validate_optional_content_config_base_state(
 /// `validateOptionalContentConfigurationDict` (8.11.4.3).
 fn validate_optional_content_configuration_dict(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     since: Version,
 ) -> Result<(), Error> {
@@ -579,14 +611,14 @@ fn validate_optional_content_configuration_dict(
     validate_string_entry(x, d, dict_name, "Creator", OPTIONAL, since, None)
         .map_err(at(dict_name, "Creator"))?;
 
-    validate_optional_content_config_base_state(x, d, dict_name, since)?;
+    validate_optional_content_config_base_state(x, cancel, d, dict_name, since)?;
 
     // Intent, optional, name or array
     validate_optional_content_group_intent(x, d, dict_name, "Intent", OPTIONAL, since)
         .map_err(at(dict_name, "Intent"))?;
 
     // AS, optional, usage application dicts array
-    validate_usage_application_dict_array(x, d, dict_name, "AS", OPTIONAL, since)
+    validate_usage_application_dict_array(x, cancel, d, dict_name, "AS", OPTIONAL, since)
         .map_err(at(dict_name, "AS"))?;
 
     // Order, optional, array
@@ -610,13 +642,14 @@ fn validate_optional_content_configuration_dict(
         .map_err(at(dict_name, "RBGroups"))?;
 
     // Locked, optional, array; since V1.6, relaxed V1.5
-    validate_optional_content_group_array(x, d, dict_name, "Locked", Version::V15)
+    validate_optional_content_group_array(x, cancel, d, dict_name, "Locked", Version::V15)
         .map_err(at(dict_name, "Locked"))
 }
 
 /// `validateOCPropertiesD`: the default configuration, optional in relaxed validation.
 fn validate_oc_properties_d(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     since: Version,
@@ -627,7 +660,7 @@ fn validate_oc_properties_d(
         // A missing required entry is a digested spec violation.
         return Ok(());
     };
-    validate_optional_content_configuration_dict(x, &d1, since).map_err(at(dict_name, "D"))
+    validate_optional_content_configuration_dict(x, cancel, &d1, since).map_err(at(dict_name, "D"))
 }
 
 /// `validateOCProperties` (8.11.4): the `OCProperties` entry of the catalog. Relaxed validation
@@ -655,7 +688,7 @@ pub fn validate_oc_properties(
         .map_err(at(dict_name, "OCGs"))?;
 
     // "D" required dict, default viewing optional content configuration dict.
-    validate_oc_properties_d(v.x, &d, dict_name, since)?;
+    validate_oc_properties_d(v.x, v.cancel, &d, dict_name, since)?;
 
     // "Configs" optional array of alternate optional content configuration dicts.
     let configs = validate_array_entry(v.x, &d, dict_name, "Configs", OPTIONAL, since, None)
@@ -674,7 +707,7 @@ pub fn validate_oc_properties(
         let Some(config) = config else {
             continue;
         };
-        validate_optional_content_configuration_dict(v.x, &config, since)
+        validate_optional_content_configuration_dict(v.x, v.cancel, &config, since)
             .map_err(|e| e.context(context))?;
     }
     Ok(())
@@ -746,30 +779,63 @@ mod tests {
         let (holder, objects) = holder_and_objects(vec![(8, and(&[r(6), r(6)]))]);
         let mut x = table(objects);
         assert!(
-            validate_optional_content(&mut x, &holder, "annotDict", "OC", OPTIONAL, Version::V15)
-                .is_ok()
+            validate_optional_content(
+                &mut x,
+                &AtomicBool::new(false),
+                &holder,
+                "annotDict",
+                "OC",
+                OPTIONAL,
+                Version::V15
+            )
+            .is_ok()
         );
         let bad = dict(&[("OC", Object::Dict(dict(&[("Type", Object::name("Other"))])))]);
         assert!(
-            validate_optional_content(&mut x, &bad, "annotDict", "OC", OPTIONAL, Version::V15)
-                .is_err()
+            validate_optional_content(
+                &mut x,
+                &AtomicBool::new(false),
+                &bad,
+                "annotDict",
+                "OC",
+                OPTIONAL,
+                Version::V15
+            )
+            .is_err()
         );
         // A missing optional entry is fine, a missing required one is not.
         let none = Dict::default();
         assert!(
-            validate_optional_content(&mut x, &none, "annotDict", "OC", OPTIONAL, Version::V15)
-                .is_ok()
+            validate_optional_content(
+                &mut x,
+                &AtomicBool::new(false),
+                &none,
+                "annotDict",
+                "OC",
+                OPTIONAL,
+                Version::V15
+            )
+            .is_ok()
         );
         assert!(
-            validate_optional_content(&mut x, &none, "annotDict", "OC", REQUIRED, Version::V15)
-                .is_err()
+            validate_optional_content(
+                &mut x,
+                &AtomicBool::new(false),
+                &none,
+                "annotDict",
+                "OC",
+                REQUIRED,
+                Version::V15
+            )
+            .is_err()
         );
     }
 
     #[test]
     fn visibility_expression_operator_and_cardinality() {
         let mut x = table(vec![(6, ocg())]);
-        let mut t = VisibilityTraversal::default();
+        let cancel = AtomicBool::new(false);
+        let mut t = VisibilityTraversal::new(&cancel);
         let ok = [Object::name("Not"), r(6)];
         assert!(t.validate_array(&mut x, &ok, 0, "p", 0).is_ok());
         let two = [Object::name("Not"), r(6), r(6)];
@@ -791,7 +857,8 @@ mod tests {
             (8, and(&[r(6), r(9)])),
             (9, and(&[r(8), r(6)])),
         ]);
-        let mut t = VisibilityTraversal::default();
+        let cancel = AtomicBool::new(false);
+        let mut t = VisibilityTraversal::new(&cancel);
         let a = [Object::name("And"), r(8)];
         assert!(t.validate_array(&mut x, &a, 0, "p", 0).is_err());
     }
@@ -809,8 +876,16 @@ mod tests {
         let (holder, objects) = holder_and_objects(objects);
         let mut x = table(objects);
         assert!(
-            validate_optional_content(&mut x, &holder, "annotDict", "OC", OPTIONAL, Version::V15)
-                .is_ok()
+            validate_optional_content(
+                &mut x,
+                &AtomicBool::new(false),
+                &holder,
+                "annotDict",
+                "OC",
+                OPTIONAL,
+                Version::V15
+            )
+            .is_ok()
         );
     }
 
@@ -830,15 +905,30 @@ mod tests {
         let (holder, objects) = holder_and_objects(objects);
         let mut x = table(objects.clone());
         x.conf.limits.max_recursion_depth = 5;
-        let err =
-            validate_optional_content(&mut x, &holder, "annotDict", "OC", OPTIONAL, Version::V15)
-                .expect_err("depth 6 exceeds the limit of 5");
+        let err = validate_optional_content(
+            &mut x,
+            &AtomicBool::new(false),
+            &holder,
+            "annotDict",
+            "OC",
+            OPTIONAL,
+            Version::V15,
+        )
+        .expect_err("depth 6 exceeds the limit of 5");
         assert!(err.is(Sentinel::MaxRecursionDepth));
         let mut x = table(objects);
         x.conf.limits.max_recursion_depth = 6;
         assert!(
-            validate_optional_content(&mut x, &holder, "annotDict", "OC", OPTIONAL, Version::V15)
-                .is_ok()
+            validate_optional_content(
+                &mut x,
+                &AtomicBool::new(false),
+                &holder,
+                "annotDict",
+                "OC",
+                OPTIONAL,
+                Version::V15
+            )
+            .is_ok()
         );
     }
 

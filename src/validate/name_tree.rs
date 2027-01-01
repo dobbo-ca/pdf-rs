@@ -23,7 +23,6 @@
 //! * `Node.Value` (model/nameTree.go:77) is only needed to find the start resource of a slide
 //!   show; [`node_has_key`] does that.
 
-use super::Validator;
 use super::action::{validate_action_dict_object, validate_java_script_action_dict};
 use super::destination::validate_destination;
 use super::file_spec::{
@@ -42,13 +41,16 @@ use super::object::{
 };
 use super::struct_tree::validate_struct_element_dict_context;
 use super::xobject::validate_xobject_stream_dict;
+use super::{Validator, check_cancel};
 use crate::error::Error;
 use crate::model::deref::{text, type_name};
+use crate::model::names::NameEntry;
 use crate::model::{Node, Version, XRefTable};
 use crate::object::string::{hex_decode, unescape};
-use crate::object::text::string_or_hex_literal;
+use crate::object::text::{decode_text_string_charged, string_or_hex_literal};
 use crate::object::{Dict, Object, array_copy_bytes, dict_copy_bytes};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 /// What Go keeps in the context of one name tree walk (`javaScriptNameTreeVisit`,
 /// `webCaptureNameTreeVisit`): the values that were validated already.
@@ -336,6 +338,7 @@ fn validate_source_info_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 /// `validateEntrySI` (14.10.5, table 355): a source information dictionary or an array of them.
 fn validate_entry_si(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -350,6 +353,7 @@ fn validate_entry_si(
         Object::Dict(d1) => validate_source_info_dict(x, d1)?,
         Object::Array(a) => {
             for (i, e) in a.iter().enumerate() {
+                check_cancel(cancel)?;
                 if e.is_null() {
                     continue;
                 }
@@ -373,7 +377,11 @@ fn validate_entry_si(
 }
 
 /// `validateWebCaptureContentSetDict` (14.10.4).
-fn validate_web_capture_content_set_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_web_capture_content_set_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     let dict_name = "webCaptureContentSetDict";
     let v10 = Version::V10;
 
@@ -407,7 +415,7 @@ fn validate_web_capture_content_set_dict(x: &mut XRefTable, d: &Dict) -> Result<
     validate_ind_ref_array_entry(x, d, dict_name, "O", REQUIRED, v10, None)?;
 
     // SI, required, source info dict or array of source info dicts
-    validate_entry_si(x, d, dict_name, "SI", REQUIRED, v10)?;
+    validate_entry_si(x, cancel, d, dict_name, "SI", REQUIRED, v10)?;
 
     // CT, optional, string
     validate_string_entry(x, d, dict_name, "CT", OPTIONAL, v10, None)?;
@@ -435,6 +443,7 @@ fn validate_web_capture_content_set_dict(x: &mut XRefTable, d: &Dict) -> Result<
 /// `validateWebCaptureContentSet`: a content set dictionary, validated once per object.
 fn validate_web_capture_content_set(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     o: &Object,
     validated: &mut BTreeSet<i64>,
 ) -> Result<(), Error> {
@@ -450,7 +459,7 @@ fn validate_web_capture_content_set(
     let Some(d) = d else {
         return Err(validation("missing content set dict"));
     };
-    validate_web_capture_content_set_dict(x, &d)?;
+    validate_web_capture_content_set_dict(x, cancel, &d)?;
     if obj_nr > 0 {
         validated.insert(obj_nr);
     }
@@ -474,12 +483,19 @@ fn validate_web_capture_name_tree_value(
             .map_err(|e| e.context(format!("{name} name tree value: dereference")))?
             .clone();
     match &value {
-        Object::Dict(_) => validate_web_capture_content_set(v.x, o, &mut scope.wc_content_sets)?,
+        Object::Dict(_) => {
+            validate_web_capture_content_set(v.x, v.cancel, o, &mut scope.wc_content_sets)?
+        }
         Object::Array(a) => {
             for (i, content_set) in a.iter().enumerate() {
                 v.check()?;
-                validate_web_capture_content_set(v.x, content_set, &mut scope.wc_content_sets)
-                    .map_err(|e| e.context(format!("{name} name tree value[{i}]")))?;
+                validate_web_capture_content_set(
+                    v.x,
+                    v.cancel,
+                    content_set,
+                    &mut scope.wc_content_sets,
+                )
+                .map_err(|e| e.context(format!("{name} name tree value[{i}]")))?;
             }
         }
         other => {
@@ -562,7 +578,11 @@ fn is_empty_embedded_file_specification(x: &mut XRefTable, o: &Object) -> bool {
 /// `validateEmbeddedFilesNameTreeValue` (7.11.4): a file specification for an embedded file
 /// stream. Relaxed validation accepts a null value, an empty `EF` and an `EF` that does not match
 /// a file name entry.
-fn validate_embedded_files_name_tree_value(x: &mut XRefTable, o: &Object) -> Result<(), Error> {
+fn validate_embedded_files_name_tree_value(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    o: &Object,
+) -> Result<(), Error> {
     // Relaxed: the version check is for 1.1.
     x.validate_version("EmbeddedFilesNameTreeValue", Version::V11)?;
 
@@ -573,7 +593,7 @@ fn validate_embedded_files_name_tree_value(x: &mut XRefTable, o: &Object) -> Res
     if null {
         return Ok(());
     }
-    let f = validate_file_specification_without_link_collection(x, o)
+    let f = validate_file_specification_without_link_collection(x, cancel, o)
         .map_err(|e| e.context("EmbeddedFiles name tree value"))?;
     if is_embedded_file_specification(x, &f)
         || is_empty_embedded_file_specification(x, &f)
@@ -589,6 +609,7 @@ fn validate_embedded_files_name_tree_value(x: &mut XRefTable, o: &Object) -> Res
 /// `validateRichMediaAssetNameTreeValue`: an embedded file specification.
 fn validate_rich_media_asset_name_tree_value(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     o: &Object,
     since: Version,
 ) -> Result<(), Error> {
@@ -608,7 +629,7 @@ fn validate_rich_media_asset_name_tree_value(
             "RichMedia Assets name tree value: expected embedded file specification",
         ));
     }
-    validate_file_specification_without_link_collection(x, o)
+    validate_file_specification_without_link_collection(x, cancel, o)
         .map_err(|e| e.context("RichMedia Assets name tree value"))?;
 
     let Some(raw_ef) = d.find(b"EF").cloned() else {
@@ -645,6 +666,7 @@ fn validate_rich_media_asset_name_tree_value(
 /// `validateSlideShowResource`: a file specification, a stream or another dictionary.
 fn validate_slide_show_resource(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     o: &Object,
     since: Version,
 ) -> Result<(), Error> {
@@ -682,13 +704,17 @@ fn validate_slide_show_resource(
         return Ok(());
     }
 
-    validate_file_specification_without_link_collection(x, o)
+    validate_file_specification_without_link_collection(x, cancel, o)
         .map_err(|e| e.context("slide show resource file specification"))?;
     Ok(())
 }
 
 /// `validateLegacySlideShowResource`.
-fn validate_legacy_slide_show_resource(x: &mut XRefTable, o: &Object) -> Result<(), Error> {
+fn validate_legacy_slide_show_resource(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    o: &Object,
+) -> Result<(), Error> {
     let resource = x
         .dereference(o)
         .map_err(|e| e.context("slide show resource: dereference"))?;
@@ -701,13 +727,14 @@ fn validate_legacy_slide_show_resource(x: &mut XRefTable, o: &Object) -> Result<
     if d.find(b"Type").is_none() {
         return Ok(());
     }
-    validate_slide_show_resource(x, o, Version::V14)
+    validate_slide_show_resource(x, cancel, o, Version::V14)
 }
 
 /// `validateLegacySlideShowResources`: a flat array of keys and resource references, accepted in
 /// relaxed mode.
 fn validate_legacy_slide_show_resources(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     a: &[Object],
     start_resource: &str,
 ) -> Result<(), Error> {
@@ -718,6 +745,7 @@ fn validate_legacy_slide_show_resources(
 
     let mut found = false;
     for (n, pair) in a.chunks_exact(2).enumerate() {
+        check_cancel(cancel)?;
         let i = n * 2;
         let [key_raw, resource] = pair else {
             continue;
@@ -734,7 +762,7 @@ fn validate_legacy_slide_show_resources(
                 i + 1
             )));
         }
-        validate_legacy_slide_show_resource(x, resource)
+        validate_legacy_slide_show_resource(x, cancel, resource)
             .map_err(|e| e.context(format!("{dict_name}.{entry_name}[{}]", i + 1)))?;
     }
     if !found {
@@ -777,14 +805,14 @@ fn validate_slide_show_resources(
     let resources = validate_entry(v.x, d, dict_name, entry_name, REQUIRED, Version::V14)?;
     // Relaxed: a flat array is accepted.
     if let Some(Object::Array(a)) = &resources {
-        return validate_legacy_slide_show_resources(v.x, a, start_resource);
+        return validate_legacy_slide_show_resources(v.x, v.cancel, a, start_resource);
     }
     let Some(Object::Dict(resources_dict)) = resources else {
         return Err(validation(format!(
             "dict={dict_name} entry={entry_name} invalid type <nil>"
         )));
     };
-    let (_, _, tree) = validate_name_tree(
+    let tree = validate_name_tree(
         v,
         "SlideShowResources",
         &resources_dict,
@@ -931,9 +959,11 @@ fn validate_name_tree_value(
         "Templates" => validate_templates_name_tree_value(v.x, o, Version::V13),
         "IDS" => validate_ids_name_tree_value(v, scope, o, Version::V13),
         "URLS" => validate_urls_name_tree_value(v, scope, o, Version::V13),
-        "EmbeddedFiles" => validate_embedded_files_name_tree_value(v.x, o),
-        "RichMediaAssets" => validate_rich_media_asset_name_tree_value(v.x, o, Version::V10),
-        "SlideShowResources" => validate_slide_show_resource(v.x, o, Version::V14),
+        "EmbeddedFiles" => validate_embedded_files_name_tree_value(v.x, v.cancel, o),
+        "RichMediaAssets" => {
+            validate_rich_media_asset_name_tree_value(v.x, v.cancel, o, Version::V10)
+        }
+        "SlideShowResources" => validate_slide_show_resource(v.x, v.cancel, o, Version::V14),
         "AlternatePresentations" => {
             validate_alternate_presentations_name_tree_value(v, o, Version::V14)
         }
@@ -975,7 +1005,8 @@ fn validate_name_tree_key(
             )));
         }
     };
-    let key = string_or_hex_literal(&o).map_err(|e| e.context("expected string key"))?;
+    let key =
+        decode_text_string_charged(x.mem(), &raw).map_err(|e| e.context("expected string key"))?;
     Ok((key, raw, o))
 }
 
@@ -990,14 +1021,14 @@ fn set_names_key(node: &mut Node, i: usize, key: &Object) {
 }
 
 /// The keys and values of a leaf: `validateNameTreeDictNamesEntry` after the lookup of the
-/// array. Returns the first and last key as PDF string bytes.
+/// array.
 fn validate_name_tree_names(
     v: &mut Validator<'_>,
     scope: &mut Scope,
     name: &str,
     a: &mut [Object],
     node: &mut Node,
-) -> Result<(Vec<u8>, Vec<u8>), Error> {
+) -> Result<(), Error> {
     // arr length needs to be even because of contained key value pairs.
     let mut entries = a.len();
     if !entries.is_multiple_of(2) {
@@ -1011,37 +1042,49 @@ fn validate_name_tree_names(
         entries = entries.saturating_sub(1);
     }
 
-    let mut key = String::new();
-    let mut first_key: Option<Vec<u8>> = None;
-    let mut last_key = Vec::new();
+    let mut k = String::new();
+    let mut raw = Vec::new();
 
     for i in 0..entries {
         v.check()?;
         let o = a[i].clone();
 
         if i.is_multiple_of(2) {
-            let (k, raw, key_obj) = validate_name_tree_key(v.x, &o)
+            if matches!(o, Object::Ref(_)) {
+                // The key takes the place of its reference in the two stored copies of the array
+                // and in the node.
+                let n = match v.x.dereference(&o) {
+                    Ok(s @ (Object::String(_) | Object::Hex(_))) => 3 * s.copy_bytes(),
+                    _ => 0,
+                };
+                v.x.held.grow_by(n)?;
+            }
+            let key_obj;
+            (k, raw, key_obj) = validate_name_tree_key(v.x, &o)
                 .map_err(|e| e.context(format!("name tree {name} Names[{i}]")))?;
+            // The entry keeps both.
+            v.x.held.grow_by((k.capacity() + raw.capacity()) as u64)?;
             a[i] = key_obj.clone();
             set_names_key(node, i, &key_obj);
-
-            if first_key.is_none() {
-                first_key = Some(raw.clone());
-                node.kmin = k.clone();
-            }
-            last_key = raw;
-            node.kmax = k.clone();
-            key = k;
             continue;
         }
 
         validate_name_tree_value_context(v, scope, name, &o)
-            .map_err(|e| e.context(format!("name tree {name} key {key:?}")))?;
+            .map_err(|e| e.context(format!("name tree {name} key {k:?}")))?;
 
-        node.append_to_names(&key, o);
+        node.names.push(NameEntry {
+            k: std::mem::take(&mut k),
+            v: o,
+            raw: Some(std::mem::take(&mut raw)),
+        });
     }
 
-    Ok((first_key.unwrap_or_default(), last_key))
+    if let (Some(first), Some(last)) = (node.names.first(), node.names.last()) {
+        v.x.held.grow_by((first.k.len() + last.k.len()) as u64)?;
+        node.kmin.clone_from(&first.k);
+        node.kmax.clone_from(&last.k);
+    }
+    Ok(())
 }
 
 /// `validateNameTreeDictNamesEntry` (7.9.6): a leaf node; `o` is the object the dictionary `d`
@@ -1053,7 +1096,7 @@ fn validate_name_tree_dict_names_entry(
     o: Option<&Object>,
     name: &str,
     node: &mut Node,
-) -> Result<(Vec<u8>, Vec<u8>), Error> {
+) -> Result<(), Error> {
     // Names: array of the form [key1 value1 key2 value2 ... key n value n]
     let mem = v.x.mem().clone();
     let _raw_copy = mem.charge(d.find(b"Names").map_or(0, Object::copy_bytes))?;
@@ -1072,8 +1115,8 @@ fn validate_name_tree_dict_names_entry(
     let Some(mut a) = a else {
         return Err(validation(format!("name tree {name}: missing Names array")));
     };
-    // The node keeps a copy of the array, and its entries a copy of the keys (decoded and raw)
-    // and values in a `Vec` that may be twice their count, for the table's life.
+    // The node keeps a copy of the array, and its entries a copy of the values in a `Vec` that may be
+    // twice their count, for the table's life. The entries' keys are charged one by one.
     v.x.held.grow_by(4 * array_copy_bytes(&a))?;
     // Keep the resolved key objects available to the node, which retains their original string
     // bytes.
@@ -1107,11 +1150,7 @@ fn validate_name_tree_kids(
     node: &mut Node,
     depth: u64,
     visit: &mut TreeVisit,
-) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    let mut kmin = Vec::new();
-    let mut kmax = Vec::new();
-    let mut have_kmin = false;
-
+) -> Result<(), Error> {
     for (i, o) in a.iter().enumerate() {
         v.check()?;
 
@@ -1138,21 +1177,19 @@ fn validate_name_tree_kids(
                     return Err(e);
                 }
             }
-            Ok((kmin_kid, kmax_kid, Some(kid))) => {
-                kmax = kmax_kid;
-                node.kmax.clone_from(&kid.kmax);
-                if !have_kmin {
-                    kmin = kmin_kid;
-                    node.kmin.clone_from(&kid.kmin);
-                    have_kmin = true;
-                }
-                node.kids.push(kid);
-            }
-            Ok(_) => {}
+            Ok(Some(kid)) => node.kids.push(kid),
+            Ok(None) => {}
         }
     }
 
-    Ok((kmin, kmax))
+    if let (Some(first), Some(last)) = (node.kids.first(), node.kids.last()) {
+        // Each level above a leaf keeps a copy of its first and last key too.
+        v.x.held
+            .grow_by((first.kmin.len() + last.kmax.len()) as u64)?;
+        node.kmin.clone_from(&first.kmin);
+        node.kmax.clone_from(&last.kmax);
+    }
+    Ok(())
 }
 
 /// `validateNameTreeDictLimitsEntry`: the `/Limits` of a non-root node are required and have to
@@ -1189,7 +1226,7 @@ fn validate_name_tree_child(
     o: &Object,
     depth: u64,
     visit: &mut TreeVisit,
-) -> Result<(Vec<u8>, Vec<u8>, Option<Node>), Error> {
+) -> Result<Option<Node>, Error> {
     let n = visit.enter(o)?;
     let r = validate_name_tree_depth(v, scope, name, d, Some(o), false, depth, visit);
     visit.leave(n);
@@ -1208,15 +1245,15 @@ fn validate_name_tree_depth(
     root: bool,
     depth: u64,
     visit: &mut TreeVisit,
-) -> Result<(Vec<u8>, Vec<u8>, Option<Node>), Error> {
-    check_validation_tree(v, &format!("name tree {name}"), depth)?;
+) -> Result<Option<Node>, Error> {
+    let _level = check_validation_tree(v, &format!("name tree {name}"), depth)?;
 
     // The node keeps a copy of its dictionary for the table's life.
     v.x.held.grow_by(dict_copy_bytes(d))?;
     let mut node = Node::new(d.clone());
 
     // Kids: array of indirect references to the immediate children of this node.
-    let (kmin, kmax) = if let Some(kids) = d.find(b"Kids") {
+    if let Some(kids) = d.find(b"Kids") {
         // Intermediate node
         let a =
             v.x.dereference_array(kids)
@@ -1228,29 +1265,28 @@ fn validate_name_tree_depth(
 
         // Relaxed: an empty array is skipped.
         if a.is_empty() {
-            return Ok((Vec::new(), Vec::new(), None));
+            return Ok(None);
         }
 
         validate_name_tree_kids(v, scope, name, &a, &mut node, depth, visit)?
     } else {
         // Leaf node; relaxed validation accepts a root with neither Kids nor Names.
         if root && d.find(b"Names").is_none() {
-            return Ok((Vec::new(), Vec::new(), Some(node)));
+            return Ok(Some(node));
         }
         validate_name_tree_dict_names_entry(v, scope, d, o, name, &mut node)?
-    };
+    }
 
     if !root {
         validate_name_tree_dict_limits_entry(v.x, d)
             .map_err(|e| e.context(format!("name tree {name} Limits")))?;
     }
 
-    Ok((kmin, kmax, Some(node)))
+    Ok(Some(node))
 }
 
 /// `validateNameTree` (nameTree.go:1194): validates the name tree `name` with the root node `d`
-/// (`root_object` is the object it came from) and returns its lowest and highest key and the
-/// internalised tree.
+/// (`root_object` is the object it came from) and returns the internalised tree.
 ///
 /// # Errors
 /// [`Error::Validation`] and the errors of the lookups.
@@ -1260,12 +1296,10 @@ pub fn validate_name_tree(
     d: &Dict,
     root: bool,
     root_object: Option<&Object>,
-) -> Result<(String, String, Option<Node>), Error> {
+) -> Result<Option<Node>, Error> {
     let mut scope = Scope::default();
     let mut visit = TreeVisit::new(true, root_object);
-    let (kmin, kmax, node) =
-        validate_name_tree_depth(v, &mut scope, name, d, root_object, root, 0, &mut visit)?;
-    Ok((lossy(&kmin), lossy(&kmax), node))
+    validate_name_tree_depth(v, &mut scope, name, d, root_object, root, 0, &mut visit)
 }
 
 #[cfg(test)]
@@ -1341,10 +1375,8 @@ mod tests {
             let root = dict(&[("Kids", Object::Array(vec![r(10), r(11)]))]);
             let cancel = AtomicBool::new(false);
             let mut v = Validator::new(&mut x, &cancel);
-            let (first, last, node) =
-                validate_name_tree(&mut v, "Pages", &root, true, None).unwrap();
+            let node = validate_name_tree(&mut v, "Pages", &root, true, None).unwrap();
             let node = node.unwrap();
-            assert_eq!((first.as_str(), last.as_str()), ("", "c"));
             assert_eq!((node.kmin.as_str(), node.kmax.as_str()), ("", "c"));
             assert_eq!(node.kids.len(), 2);
             assert!(node_has_key(&v, &node, "").unwrap());
@@ -1388,7 +1420,7 @@ mod tests {
             num: 22,
             generation: 0,
         };
-        let (_, _, node) =
+        let node =
             validate_name_tree(&mut v, "Pages", &root, true, Some(&Object::Ref(rr))).unwrap();
         let node = node.unwrap();
         assert_eq!(node.names.len(), 1);
@@ -1412,15 +1444,14 @@ mod tests {
         let mut x = table(Version::V17);
         let cancel = AtomicBool::new(false);
         let mut v = Validator::new(&mut x, &cancel);
-        let (_, _, node) =
-            validate_name_tree(&mut v, "Pages", &Dict::default(), true, None).unwrap();
+        let node = validate_name_tree(&mut v, "Pages", &Dict::default(), true, None).unwrap();
         assert!(node.unwrap().names.is_empty());
         // A leaf that is not the root needs its Names.
         assert!(validate_name_tree(&mut v, "Pages", &Dict::default(), false, None).is_err());
         // A kid without Names fails, and is skipped.
         v.x.ind_ref_for_object(30, Object::Dict(Dict::default()));
         let root = dict(&[("Kids", Object::Array(vec![r(30)]))]);
-        let (_, _, node) = validate_name_tree(&mut v, "Pages", &root, true, None).unwrap();
+        let node = validate_name_tree(&mut v, "Pages", &root, true, None).unwrap();
         assert!(node.unwrap().kids.is_empty());
     }
 

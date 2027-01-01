@@ -500,7 +500,7 @@ fn a_soft_mask_without_a_subtype_is_skipped() {
     let c = cancel();
     let mut op = Optimizer::new(&mut ctx.xref, &mut o, &c);
     let mut vis = Visited::new(op.x.mem());
-    op.optimize_smask_resources(&smask, &mut vis, b"", &Loc::indirect(1), 0, 1)
+    op.optimize_smask_resources(&smask, &mut vis, None, &Loc::indirect(1), 0, 1)
         .unwrap();
     drop(op);
     assert!(o.image_objects.is_empty());
@@ -630,14 +630,18 @@ fn a_replacement_reference_keeps_the_generation_of_the_original() {
                 "font" => {
                     op.o.fonts.insert(b"Helvetica".to_vec(), vec![100]);
                     op.o.font_objects.insert(100, FontObject::default());
-                    op.optimize_font_resources_dict(&loc, 0, b"").unwrap();
+                    op.optimize_font_resources_dict(&loc, 0, None).unwrap();
                 }
                 "image" => {
                     // Go builds this map from the registered images on first use; here it starts
                     // empty and is filled as images are found.
                     op.o.image_object_hashes.insert(sha256(b"q Q"), vec![100]);
                     op.o.image_objects.insert(100, ImageObject::default());
-                    op.optimize_xobject_image(&sd101, b"", b"R", &loc, 101, 0)
+                    let q_name = QName {
+                        prefix: None,
+                        name: b"R",
+                    };
+                    op.optimize_xobject_image(&sd101, &q_name, &loc, 101, 0)
                         .unwrap();
                 }
                 _ => {
@@ -734,7 +738,7 @@ fn a_form_font_without_a_name_names_the_object() {
         obj(&[("Type", name("Font")), ("Subtype", name("Type1"))]),
     );
     ctx.xref.form = Some(dict(&[("DR", obj(&[("Font", obj(&[("F1", rf(10))]))]))]));
-    let err = cache_form_fonts(&mut ctx).unwrap_err();
+    let err = cache_form_fonts(&mut ctx, &cancel()).unwrap_err();
     assert!(
         err.to_string()
             .contains("form font obj#10: parse font name"),
@@ -772,7 +776,7 @@ fn the_fonts_of_the_form_are_registered() {
         )]),
     )]));
     let mut o = OptimizationContext::new();
-    cache_form_fonts_in(&mut ctx.xref, &mut o).unwrap();
+    cache_form_fonts_in(&mut ctx.xref, &mut o, &cancel()).unwrap();
     assert_eq!(o.fonts[b"Helvetica".as_slice()], [10]);
     assert_eq!(o.form_font_objects.len(), 2);
     assert_eq!(
@@ -788,9 +792,57 @@ fn the_fonts_of_the_form_are_registered() {
     assert_eq!(o.form_font_objects[&11].encoding_name, b"Built-in");
 
     // The public call does the same for a document, and a document without a form is fine.
-    cache_form_fonts(&mut ctx).unwrap();
+    cache_form_fonts(&mut ctx, &cancel()).unwrap();
     ctx.xref.form = None;
-    cache_form_fonts(&mut ctx).unwrap();
+    cache_form_fonts(&mut ctx, &cancel()).unwrap();
+}
+
+/// The work of a font (a copy of its dictionary) is done once, not once per name, and the cancel
+/// flag stops the pass.
+#[test]
+fn a_form_font_with_many_names_is_registered_once() {
+    let mut ctx = doc();
+    put(
+        &mut ctx,
+        10,
+        obj(&[
+            ("Type", name("Font")),
+            ("Subtype", name("Type1")),
+            ("BaseFont", name("Helvetica")),
+        ]),
+    );
+    let names = obj(&[("F1", rf(10)), ("F2", rf(10)), ("F3", rf(10))]);
+    ctx.xref.form = Some(dict(&[("DR", obj(&[("Font", names)]))]));
+    let mut o = OptimizationContext::new();
+    cache_form_fonts_in(&mut ctx.xref, &mut o, &cancel()).unwrap();
+    assert_eq!(o.fonts[b"Helvetica".as_slice()], [10]);
+
+    let cancelled = cache_form_fonts(&mut ctx, &AtomicBool::new(true));
+    assert_eq!(cancelled, Err(Error::Cancelled));
+}
+
+#[test]
+fn a_qualified_name_joins_its_parts_and_is_cut_in_errors() {
+    let mem = crate::ledger::Mem::with_max(10_000);
+    fn q<'a>(prefix: Option<&'a QName<'a>>, name: &'a [u8]) -> QName<'a> {
+        QName { prefix, name }
+    }
+    let a = q(None, b"Fm0");
+    let b = q(Some(&a), b"");
+    let c = q(Some(&b), b"Im\xe4");
+    let (text, held) = c.text(&mem).unwrap();
+    assert_eq!((text.as_slice(), held.bytes()), (&b"Fm0..Im\xe4"[..], 8));
+    assert_eq!(c.to_string(), "Fm0..Im\u{fffd}");
+
+    // An empty outer name is no prefix.
+    let a = q(None, b"");
+    assert_eq!(q(Some(&a), b"Im").text(&mem).unwrap().0, b"Im");
+
+    let long = [b'n'; 6000];
+    let a = q(None, &long);
+    let b = q(Some(&a), &long);
+    assert!(matches!(b.text(&mem), Err(Error::Alloc { .. })));
+    assert_eq!(b.to_string(), "n".repeat(QNAME_TEXT_CAP) + "...");
 }
 
 #[test]

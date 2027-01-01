@@ -150,6 +150,7 @@ fn dereference_properties_dict(v: &mut Validator<'_>, o: &Object) -> Result<Opti
 /// `validatePropertiesDictEntries`: the entries in key order.
 fn validate_properties_dict_entries(v: &mut Validator<'_>, d: &Dict) -> Result<(), Error> {
     for (key, val) in d.iter() {
+        v.check()?;
         match key.as_slice() {
             b"Metadata" => {}
             b"Contents" => {

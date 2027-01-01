@@ -229,7 +229,8 @@ pub fn read_validate_and_optimize_with_mem(
     }
 
     // TODO in Go: move to form related commands.
-    crate::optimize::cache_form_fonts(&mut ctx).map_err(|e| e.context("cache form fonts"))?;
+    crate::optimize::cache_form_fonts(&mut ctx, cancel)
+        .map_err(|e| e.context("cache form fonts"))?;
     Ok(ctx)
 }
 
@@ -311,15 +312,23 @@ pub fn write_context(
 mod tests {
     use super::*;
     use crate::error::Sentinel;
-    use crate::object::{Rect, Ref};
+    use crate::model::EntryObject;
+    use crate::object::{Object, Rect, Ref};
 
     /// The PDF of Go's `catalogEndobjPDF(false)`: the page tree root is object 1, the catalog 3.
     fn catalog_pdf() -> Vec<u8> {
-        let objects = [
-            "<< /Type /Pages /Kids [2 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 1 0 R /MediaBox [0 0 100 100] /Resources <<>> >>",
-            "<< /Type /Catalog /Pages 1 0 R >>",
-        ];
+        classic_pdf(
+            &[
+                "<< /Type /Pages /Kids [2 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 1 0 R /MediaBox [0 0 100 100] /Resources <<>> >>",
+                "<< /Type /Catalog /Pages 1 0 R >>",
+            ],
+            3,
+        )
+    }
+
+    /// A PDF of `objects` (numbers 1..) with the catalog `root`.
+    fn classic_pdf<T: std::fmt::Display>(objects: &[T], root: usize) -> Vec<u8> {
         let mut f = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objects.iter().enumerate() {
@@ -335,7 +344,7 @@ mod tests {
         }
         f.extend_from_slice(
             format!(
-                "trailer\n<< /Size {} /Root 3 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
                 objects.len() + 1
             )
             .as_bytes(),
@@ -529,5 +538,164 @@ mod tests {
         let err = read_validate_and_optimize(b"", &Config::default(), &cancel).unwrap_err();
         assert!(matches!(err, Error::Context(ref m, _) if &**m == "prepare PDF context"));
         assert_eq!(err.root(), crate::read::err_empty_input().root());
+    }
+
+    /// `read_and_validate` with a cancel flag that another thread sets after `ms`.
+    fn validate_with_timeout(data: &[u8], ms: u64) -> Result<Context, Error> {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        read_and_validate(data, &Config::default(), &cancel)
+    }
+
+    // 60 images, each the mask of the one before and twice its alternate: 3^60 paths, 12 KB.
+    #[test]
+    fn shared_masks_and_alternates_are_validated_once() {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /I 4 0 R >> >> >>"
+                .to_string(),
+        ];
+        for next in 5..=64 {
+            let more = if next == 64 {
+                String::new()
+            } else {
+                format!("/Mask {next} 0 R /Alternates [{next} 0 R {next} 0 R]")
+            };
+            objects.push(format!(
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 {more} >>\nstream\n0\nendstream"
+            ));
+        }
+        let r = validate_with_timeout(&classic_pdf(&objects, 1), 5_000);
+        assert!(r.is_ok(), "{}", r.unwrap_err());
+    }
+
+    // Item 6 leads back to item 5, so the repair links it to item 7, which is its own `Next`.
+    #[test]
+    fn an_outline_repair_that_links_to_a_cycle_ends() {
+        let data = classic_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>",
+                "<< /First 5 0 R /Last 5 0 R /Count 1 >>",
+                "<< /Title (a) /Parent 4 0 R /First 6 0 R /Last 7 0 R >>",
+                "<< /Title (b) /Parent 5 0 R /Next 5 0 R >>",
+                "<< /Title (c) /Parent 5 0 R /Prev 6 0 R /Next 7 0 R >>",
+            ],
+            1,
+        );
+        if let Err(e) = validate_with_timeout(&data, 3_000) {
+            assert_ne!(e.root(), &Error::Cancelled, "{e}");
+        }
+    }
+
+    // 10,000 references to one group whose Intent has 10,000 names.
+    #[test]
+    fn a_visibility_expression_can_be_cancelled() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /F 4 0 R >> >> >>"
+                .to_string(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /OC << /Type /OCMD /VE 5 0 R >> /Length 0 >>\nstream\n\nendstream"
+                .to_string(),
+            format!("[/And {}]", "6 0 R ".repeat(10_000)),
+            format!("<< /Type /OCG /Name (g) /Intent [{}] >>", "/View ".repeat(10_000)),
+        ];
+        let data = classic_pdf(&objects, 1);
+        let start = std::time::Instant::now();
+        let r = validate_with_timeout(&data, 200);
+        let took = start.elapsed();
+        assert!(
+            took.as_millis() < 2_000,
+            "cancelled after 200 ms, returned after {took:?}: {:?}",
+            r.err()
+        );
+    }
+
+    // The first leaf of the tree is large, the second small. Whatever `max_alloc` is, a call that
+    // succeeds keeps both.
+    #[test]
+    fn a_name_tree_leaf_over_max_alloc_is_an_error() {
+        fn entries(n: &crate::model::names::Node) -> usize {
+            n.names.len() + n.kids.iter().map(entries).sum::<usize>()
+        }
+        let names: String = (0..2_000).map(|i| format!("(k{i:07}) null ")).collect();
+        let data = classic_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 4 0 R >> >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_string(),
+                "<< /Kids [5 0 R 6 0 R] >>".to_string(),
+                format!("<< /Names [{names}] /Limits [(k0000000) (k0001999)] >>"),
+                "<< /Names [(z) null] /Limits [(z) (z)] >>".to_string(),
+            ],
+            1,
+        );
+        let cancel = AtomicBool::new(false);
+        let full = read_and_validate(&data, &Config::default(), &cancel).unwrap();
+        assert_eq!(entries(&full.xref.names["Dests"]), 2_001);
+        let peak = full.xref.mem().peak();
+        for i in 1..=20 {
+            let mut cfg = Config::default();
+            cfg.limits.max_alloc = peak * i / 20;
+            match read_and_validate(&data, &cfg, &cancel) {
+                Ok(ctx) => assert_eq!(
+                    ctx.xref.names.get("Dests").map(entries),
+                    Some(2_001),
+                    "max_alloc {} of a peak of {peak}",
+                    cfg.limits.max_alloc
+                ),
+                Err(e) => assert!(matches!(e.root(), Error::Alloc { .. }), "{e}"),
+            }
+        }
+    }
+
+    // The resources of the appearance are a large object of an object stream, parsed when the
+    // appearance is validated. Whatever `max_alloc` is, a call that succeeds keeps `/N`.
+    #[test]
+    fn an_appearance_over_max_alloc_is_an_error() {
+        fn has_appearance(ctx: &Context) -> bool {
+            ctx.xref.table.values().any(|e| {
+                matches!(&e.object, Some(EntryObject::Obj(Object::Dict(d)))
+                    if matches!(d.find(b"AP"), Some(Object::Dict(ap)) if ap.find(b"N").is_some()))
+            })
+        }
+        let plain = classic_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Annots [4 0 R] >>".to_string(),
+                "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /AP << /N 5 0 R >> >>".to_string(),
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources 6 0 R /Length 0 >>\nstream\n\nendstream"
+                    .to_string(),
+                format!("<< /Foo [{}] >>", "0 ".repeat(50_000)),
+            ],
+            1,
+        );
+        let cancel = AtomicBool::new(false);
+        // The writer puts the objects into an object stream.
+        let mut ctx = read(&plain, &Config::default(), &cancel).unwrap();
+        let data = write_context(&mut ctx, &WriteEnv::parity(), &cancel).unwrap();
+        let full = read_and_validate(&data, &Config::default(), &cancel).unwrap();
+        assert!(has_appearance(&full));
+        let peak = full.xref.mem().peak();
+        for i in 1..=20 {
+            let mut cfg = Config::default();
+            cfg.limits.max_alloc = peak * i / 20;
+            match read_and_validate(&data, &cfg, &cancel) {
+                Ok(ctx) => assert!(
+                    has_appearance(&ctx),
+                    "max_alloc {} of a peak of {peak}: the call succeeds without the appearance",
+                    cfg.limits.max_alloc
+                ),
+                Err(e) => assert!(matches!(e.root(), Error::Alloc { .. }), "{e}"),
+            }
+        }
     }
 }

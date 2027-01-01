@@ -67,6 +67,8 @@ budget. The ledger belongs to the `XRefTable`; `ctx.xref.mem()` is its handle, a
 | Parsed objects | Go's estimate (`chargeParsed`: 64 per array element, 96 plus the key per dictionary entry, 256 per dictionary, the scalars), whatever `max_parsed_bytes` is, to a `Held` in the `XRefTable`; the ledger alone gets a dictionary entry's B-tree cost above 96 (2 x (24 + `size_of::<Object>()`) + 16 in all) | when the `XRefTable` drops |
 | Cross-reference table entries | 2 x (16 + `size_of::<Entry>()`) per new key from an xref section or stream or the repair scan (the key, the entry, a compressed entry's object-stream number, B-tree nodes about half full), to the same `Held` | when the `XRefTable` drops |
 | Object lists of xref streams | 8 bytes per object number, before the list is made, to the same `Held` | when the `XRefTable` drops |
+| Object offsets of object streams | `size_of::<Object>()` per entry, before the prolog is parsed, to the same `Held`; the prolog's list of fields (16 per field) and its copy only while it is parsed | when the `XRefTable` drops |
+| The metrics that the writer adds to a standard font of a PDF 2.0 file | `METRICS_BYTES` (write/corefont.rs: 256 widths, the entries, the descriptor object) per font, before they are made, to the same `Held` | when the `XRefTable` drops |
 | Optimizer page font and image sets | 64 bytes per access, to the same `Held` | when the `XRefTable` drops |
 | The optimizer's other registries: caches, duplicate lists, the font registry and records, image records, `visited` | before each insert: `NR_BYTES` (48) per object number, names and records by size; `DuplicateFontObjs` and `DuplicateImageObjs` to the table's `Held`, `visited` to its page walk, the rest to the pass | when the pass (or the page walk) ends; the table's share when the `XRefTable` drops |
 | Content parsing's resource names and `pre + rest` copies | 2 x 24 + 16 + the name per new name; each copy's length, before it is made | when the consolidation of the page ends |
@@ -119,7 +121,7 @@ Validation, the optimizer and the writer copy the object they are at (`resolve_e
 `.cloned()` lookups, the model walks they call) instead of borrowing it, and drop the copy when
 the frame returns. These copies are not charged one by one; each pass charges a reserve for them
 instead. `XRefTable::start_reserve` (model/xref.rs:997) runs at the start of
-`validate_xref_table` (validate/mod.rs:166), `optimize_xref_table` (optimize/mod.rs:416) and
+`validate_xref_table` (validate/mod.rs:212), `optimize_xref_table` (optimize/mod.rs:416) and
 `api::write_context` (api.rs:166). It scans the loaded objects once, without allocating, and
 charges `WORKING_COPIES` (3) x M until the pass ends, where M is the largest copy path of one
 object: `path_copy_bytes(o)` = `copy_bytes(o)` + the largest `path_copy_bytes` of its elements or
@@ -146,7 +148,8 @@ annotation, action, next action, ...). Each holds a copy of its own object, so a
 distinct objects of size M holds up to 3 x n x M, while the reserve is 3 x M. Their sum is at most
 3 times the objects on the path, which the table's parse charge already counts once, so the peak
 can exceed `max_alloc` by up to 3 times the parse charge of the objects on the longest reference
-chain a pass follows (bounded by `max_recursion_depth` per recursion family). Charging that
+chain a pass follows (bounded by `max_recursion_depth` per recursion family, and in validation by the
+stack of the levels over all families, `MAX_NESTED_STACK`). Charging that
 exactly needs per-frame `Held`s (see "Open").
 
 ## Embedded font
@@ -174,6 +177,11 @@ per object, per row or per stream, returning `Error::Cancelled`. `api::read` che
 does anything else, as `pdfcpu.Read` does. The `dereference*` lookups, which have no cancel
 parameter in Go either, use an internal flag that is never set; the work they can trigger (a lazy
 object-stream decode) is bounded by `max_decode_bytes` and the ledger.
+
+A validation loop checks it for each element that it copies or validates as an object of its own:
+one array can refer to the same large object many times. Relaxed validation skips or removes an
+entry that fails, but never for `Error::Cancelled`, `Error::Alloc` or `Error::OutOfMemory`
+(`Error::is_fatal`): those end the call.
 
 ## Appendix: Input-sized allocations and their charge
 
@@ -208,7 +216,9 @@ Each row gets one decision:
 | read/xref.rs:366, :413-418, :519 | trailer `Info` dictionary, `ID` and `AdditionalStreams` copies | b: within the trailer's parse charge, which stays in the table after the trailer drops |
 | read/xref.rs:724 `fields.to_vec()` | the fields of one xref line | a |
 | read/mod.rs:1050, :1073, :1082 (`dereferenced_object`) | the returned copy of a loaded object (callers read/repair.rs:133 and read/objstm.rs:350 drop it; read/deref.rs:480 is the encryption dictionary) | t |
-| read/deref.rs:300; read/objstm.rs:72-95, :148 | table key list; object stream offsets and prolog | b (read/deref.rs:298) / a (prolog: one object stream's `/First`, bound by `max_object_stream_first`) |
+| read/deref.rs:300 | table key list | b (read/deref.rs:298) |
+| read/objstm.rs:72-95, :148 | object stream offsets and prolog | **fixed**: the offsets to the table's `Held` (`decode_object_stream_objects`), the prolog's fields and copy to a `Held` of the parse |
+| read/deref.rs `HintPath` | the path in a hint stream error | a (built only on the error path) |
 | read/repair.rs:196, :469, :599-603 | repaired root dictionary; table inserts | b (repair.rs:192-196; `ENTRY_BYTES`) |
 | model/deref.rs:291-306 | `Bytes` and `Result` clones of object stream content | a (shared `Arc`) |
 | model/deref.rs:572, :593, :624, :830; model/equal.rs:110, :227; model/pages.rs:182, :187, :223, :298 | copies of a name, a string, a `/Type`, a box or an object being compared | r (model/xref.rs:997, in a pass; t outside one) |
@@ -218,22 +228,28 @@ Each row gets one decision:
 | model/resources.rs:625-633 | the consolidated resources that each page stores | **fixed**: the frame's charge moves to the table's `Held` |
 | model/resources.rs:257, :277, :298, :384, :462-510, :535-539, :708 | content and resource lookups; the merge of one node's resources; the cut of one sub dictionary; `DeleteObject`'s walk copy | r (model/xref.rs:997; the merge is also charged with its frame, see above) |
 | model/resources.rs:357 | combined page content | b |
-| model/names.rs:95-120, :198-223 | name tree entries; the tree written back as dictionaries | b (entries: the 4 times the array of validate/name_tree.rs:1077) / **fixed** (write-back, to the table's `Held`: the new `/Names` object, `ENTRY_BYTES` (model/names.rs:142); the hex `/Limits` (:200); the hex keys and value copies of a leaf's `/Names` (:213); `ENTRY_BYTES` and the dictionary of each new kid object (:228); the root copy registered in `/Names` (:243)) |
+| validate/name_tree.rs:1075; model/names.rs:154-222 | name tree entries; the tree written back as dictionaries | b (entries: validate/name_tree.rs:1066 and :1120) / **fixed** (write-back, to the table's `Held`: the new `/Names` object, `ENTRY_BYTES` (model/names.rs:115); the hex `/Limits` (:172); the hex keys and value copies of a leaf's `/Names` (:186); `ENTRY_BYTES` and the dictionary of each new kid object (:200); the root copy registered in `/Names` (:216)) |
 | model/xref.rs:767, :784 | stream dictionary copies returned to the decoder | r (model/xref.rs:997, in a pass; t outside one); buffers shared |
 | model/xref.rs:428, :465, :481, :955 | table inserts | b (`ENTRY_BYTES`, and the object's parse charge) |
-| validate/name_tree.rs:1059 | the `/Names` value copy (a direct array) | **fixed**: charged before the clone |
-| validate/name_tree.rs:1070 | the working copy of the `/Names` array and the copy that is stored back | **fixed**: twice the array, before the clone |
-| validate/name_tree.rs:1077 (and :1081 `nd.set`, :1041 `append_to_names`) | the array copy the node keeps, its entries (decoded and raw key, value) and their `Vec` | **fixed**: 4 times the array, to the table's `Held`, since the tree lives in `x.names` |
-| validate/name_tree.rs:1215 `Node::new(d.clone())` | the node's dictionary, kept in `x.names` | **fixed**: to the table's `Held` |
-| validate/object.rs:96 (`resolve_entry`, behind every `validate_*_entry`), :969, :1033, :1106, :1125, and the `dereference_*(..)?.cloned()` / `d.find(..).cloned()` copies: name_tree.rs 38 more sites, form.rs 34, action.rs 23, struct_tree.rs 21, page.rs 21, mod.rs 21, font.rs 16, file_spec.rs 16, annotation.rs 16, xobject.rs 11, media.rs 11, colorspace.rs 10, shading.rs 9, outline.rs 9, optional_content.rs 8, extgstate.rs 8, destination.rs 7, xmp.rs 6, three_d.rs 6, thread.rs 5, number_tree.rs 4, metadata.rs 4, pattern.rs 3, property.rs 2, info.rs 1, function.rs 1 | validation's per-frame copies of the object or entry being validated | r (validate/mod.rs:166), except validate/page.rs:1459, :1790-1808 (the page root and `Kids`), which are b as well |
-| validate/annotation.rs:2156, :2169, :2182, :2250-2270 | the annotation copy being validated; the `Annotation` records kept in `vstate.page_annots` | r (validate/mod.rs:166) / **fixed**: per entry, its record, its `ind_refs` slot and its slot in the cleaned array the page stores, each `Vec` at up to twice its count (`ANNOT_RECORD_BYTES`), plus the dictionary of a direct annotation, to the table's `Held` (validate/annotation.rs:2265) |
-| validate/form.rs:364, :388; validate/media.rs:1418-1440; validate/mod.rs:243, :497; validate/info.rs:81; validate/metadata.rs:123-157 | signature cache; rendition reference sets; catalog XMP; the named destinations dictionary (`vstate.dests`); info keys; XMP creator and producer | **fixed**, to the table's `Held` unless noted: `SIG_BYTES` per new signature (validate/form.rs:395); 2 references per `Annots` element to the pass's `Validator::held`, released when the pass ends (validate/media.rs:1432); the parse of the XMP (`parse_xmp`, validate/xmp.rs: the element stack, the name space map, the token's names, attributes and text, the list entries and strings, all charged before they are built, released when the parse returns, and the cancel flag checked at every token), then `XmpMeta::copy_bytes` (validate/mod.rs:256); `dict_copy_bytes` of `/Dests` (validate/mod.rs:513); key (3 bytes per byte, for `lossy`), value and entry of each property (validate/info.rs:83); the working copy of the XMP for the call (validate/metadata.rs:132), and the joined title, author and subject, creator, producer and keyword list (:133) |
+| validate/name_tree.rs:1102 | the `/Names` value copy (a direct array) | **fixed**: charged before the clone |
+| validate/name_tree.rs:1113 | the working copy of the `/Names` array and the copy that is stored back | **fixed**: twice the array, before the clone |
+| validate/name_tree.rs:1120 (and :1124 `nd.set`, :1075 `names.push`) | the array copy the node keeps, its entries' values and their `Vec` | **fixed**: 4 times the array, to the table's `Held`, since the tree lives in `x.names` |
+| validate/name_tree.rs:1253 `Node::new(d.clone())` | the node's dictionary, kept in `x.names` | **fixed**: to the table's `Held` |
+| validate/name_tree.rs:1060 | a key that is a reference: the string takes its place in the stored array, in its object and in the node's copy | **fixed**: 3 times the string, to the table's `Held`, before the first clone |
+| validate/name_tree.rs:1066, :1083, :1187 | the key as text (up to 3 bytes per byte) and as bytes in each entry; the first and last key of each node, a leaf or not | **fixed**: their real size, to the table's `Held`. The conversion is charged before it, see object/text.rs |
+| object/text.rs `string_or_hex_literal_charged`, behind `dereference_string_or_hex_literal`, `validate_string_entry` and the name tree keys | the unescaped bytes and the text of one string, while it is converted | **fixed**: its length, and 1 or 3 times its bytes (3 if one is not ASCII), before the text is made |
+| validate/form.rs:1056 `WidgetIndex` | the references, appearances and rectangles of the widget annotations, for the match of form fields | **fixed**: each set and map slot twice and the text of the rectangle, to a `Held` of its own, released when the match ends |
+| validate/xobject.rs:1268 `images_validated` | the image streams that validated in this pass | **fixed**: 48 bytes each, to the pass's `Validator::held` |
+| validate/object.rs:96 (`resolve_entry`, behind every `validate_*_entry`), :969, :1033, :1106, :1125, and the `dereference_*(..)?.cloned()` / `d.find(..).cloned()` copies: name_tree.rs 38 more sites, form.rs 34, action.rs 23, struct_tree.rs 21, page.rs 21, mod.rs 21, font.rs 16, file_spec.rs 16, annotation.rs 16, xobject.rs 11, media.rs 11, colorspace.rs 10, shading.rs 9, outline.rs 9, optional_content.rs 8, extgstate.rs 8, destination.rs 7, xmp.rs 6, three_d.rs 6, thread.rs 5, number_tree.rs 4, metadata.rs 4, pattern.rs 3, property.rs 2, info.rs 1, function.rs 1 | validation's per-frame copies of the object or entry being validated | r (validate/mod.rs:212), except validate/page.rs:1490, :1821-1839 (the page root and `Kids`), which are b as well |
+| validate/annotation.rs:2199, :2212, :2225, :2293-2313 | the annotation copy being validated; the `Annotation` records kept in `vstate.page_annots` | r (validate/mod.rs:212) / **fixed**: per entry, its record, its `ind_refs` slot and its slot in the cleaned array the page stores, each `Vec` at up to twice its count (`ANNOT_RECORD_BYTES`), plus the dictionary of a direct annotation, to the table's `Held` (validate/annotation.rs:2308) |
+| validate/form.rs:366, :390; validate/media.rs:1422-1444; validate/mod.rs:289, :544; validate/info.rs:84-114; validate/metadata.rs:114-182 | signature cache; rendition reference sets; catalog XMP; the named destinations dictionary (`vstate.dests`); info keys and texts; XMP creator and producer; the keyword list | **fixed**, to the table's `Held` unless noted: `SIG_BYTES` per new signature (validate/form.rs:397); 2 references per `Annots` element to the pass's `Validator::held`, released when the pass ends (validate/media.rs:1435); the parse of the XMP (`parse_xmp`, validate/xmp.rs: the element stack, the name space map, the token's names, attributes and text, the list entries and strings, all charged before they are built, released when the parse returns, and the cancel flag checked at every token), then `XmpMeta::copy_bytes` (validate/mod.rs:302); `dict_copy_bytes` of `/Dests` (validate/mod.rs:560); key (3 bytes per byte, for `lossy`), value and entry of each property (validate/info.rs:85); the text of each other info entry (:104, :114); the working copy of the XMP for the call (validate/metadata.rs:143), and the joined title, author and subject, creator and producer (:144); the text and a B-tree slot of each new keyword (:120) |
 | optimize/frame.rs:64-75 | the path of a walk location | a (bound by the depth) |
 | optimize/frame.rs:207-225; optimize/mod.rs:409-416, :526, :535, :1552-1567 | dictionary key lists; page font and image sets; `Kids` copies | b |
 | optimize/mod.rs:307, :481, :489, :650, :730, :838; optimize/font_name.rs:80-93 | the font or image dictionary being compared or registered | r (optimize/mod.rs:416) |
 | optimize/mod.rs:249, :276-278, :321, :763; optimize/font_name.rs:60-61 | `FontObject` names and the font registry | **fixed**: before each insert, the `Fonts` key and number (optimize/mod.rs:319), the record by `font_object_bytes` (:396 for the form, :869), a duplicate's resource name (:781), to the pass's `Held` (the form's to a `Held` of `cache_form_fonts`) |
+| optimize/mod.rs `QName` | the qualified resource names of nested forms and graphics states, each longer than the one around it | a (the walk passes the parts down, borrowed) / **fixed**: the text of a font or an image is charged before it is made, and the kept copy as its record; an error text has at most `QNAME_TEXT_CAP` (4096) bytes of it |
 | optimize/mod.rs:202-204, :570, :682, :710, :772, :813-925, :936-997, :1585-1603, :1660-1661, :1706 | sets and lists of object numbers (caches, duplicates, `corrupt_font_res_dicts` locations) | **fixed**: `NR_BYTES` (48) before each insert: `Cache` (:669, :1604, given back when it is cleared, :1683), `visited` (:261, per page walk), `corrupt_font_res_dicts` (:815, `loc_bytes`), images and hashes (:927, :938, :982, :997, :1039), `FormStreamCache` (:1061, :1090, :1114), `FormResourceCache` (:1122), to the pass's `Held`; `DuplicateFontObjs` and `DuplicateImageObjs` (:1731, :1757, :1864) to the table's. The working lists are charged before they are made (:1078, :1815) or no longer copied (the `Fonts`, hash, `DuplicateFonts`, `DuplicateImages` and `corrupt_font_res_dicts` loops read in place) |
-| optimize/mod.rs:831 | SHA-256 of an image's raw bytes | a (the digest; the input is borrowed) |
+| optimize/mod.rs:831; crypto/sha2.rs `pad` | SHA-256 of an image's raw bytes | a (the digest and at most two blocks of padding; the whole blocks are hashed in the borrowed input) |
 | write/mod.rs:133-136, :191, :783-845 | output buffer, xref stream buffer | b |
 | write/mod.rs:332-344; write/pages.rs:158-162, :213-225 | root, page and page node copies | b |
 | object/write.rs `dict_indented`, `array_indented`; model/deref.rs `go_v`; crypto/mod.rs `file_id` | the indented `String()` text of an object (error `%v` text, file ID hash) | **fixed**: streamed into a `Sink`, no child text is copied into its parent; `go_v` keeps at most `GO_V_CAP` (64 KiB) and stops writing there; `file_id` streams into the MD5 hasher (no buffer) |
@@ -243,7 +259,7 @@ Each row gets one decision:
 | write/pdf20.rs:90-96 | the table key list of the PDF 2.0 font pass | **fixed**: 8 per object |
 | write/pdf20.rs:115-122 | the working copy of every dictionary, array and stream in the PDF 2.0 font pass | **fixed**: `copy_bytes`, before the clone |
 | write/pdf20.rs:35; write/corefont.rs:103, :112, :128 | `/Type`, `/Encoding` and `/Differences` copies | r (api.rs:166) |
-| write/corefont.rs:168-186 | glyph names and widths of a standard font | a (256) |
+| write/corefont.rs:168-186 | glyph names of a standard font; its widths and descriptor, which the table keeps | a (256) / **fixed**: `METRICS_BYTES` to the table's `Held` |
 | image/extract.rs:71-77, :186, :214, :283, :349, :382; image/render.rs:167, :241, :314, :823, :982, :1062 | filter names, parameter, colour space and decode copies | t |
 | image/extract.rs:135; image/render.rs:244, :253 | `Bytes` clones | a (shared) |
 | image/render.rs:180 | decode ranges | a (one per component, at most 32) |

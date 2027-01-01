@@ -27,6 +27,7 @@ use crate::model::{Context, EntryObject, Version, XRefTable};
 use crate::object::string::{hex_decode, unescape};
 use crate::object::{Array, Dict, Object};
 use std::collections::BTreeMap;
+use std::fmt;
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -110,11 +111,31 @@ fn handle_linearization_parm_dict(
     Ok(())
 }
 
+/// Where a walk of a hint stream dictionary is. Only an error writes it out: a key can be as
+/// long as the object.
+enum HintPath<'a> {
+    Entry(i64, &'a [u8]),
+    Index(&'a HintPath<'a>, usize),
+    Key(&'a HintPath<'a>, &'a [u8]),
+}
+
+impl fmt::Display for HintPath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HintPath::Entry(obj_nr, key) => {
+                write!(f, "hint stream obj#{obj_nr} entry {}", lossy(key))
+            }
+            HintPath::Index(parent, i) => write!(f, "{parent} array index {i}"),
+            HintPath::Key(parent, key) => write!(f, "{parent} key {}", lossy(key)),
+        }
+    }
+}
+
 /// `validateHintStreamObject`: no reference below a hint stream dictionary entry.
 fn validate_hint_stream_object(
     x: &XRefTable,
     o: &Object,
-    path: &str,
+    path: &HintPath<'_>,
     depth: u64,
 ) -> Result<(), Error> {
     x.check_recursion_depth("hint stream dictionary", depth)?;
@@ -124,14 +145,13 @@ fn validate_hint_stream_object(
         ))),
         Object::Array(a) => {
             for (i, e) in a.iter().enumerate() {
-                validate_hint_stream_object(x, e, &format!("{path} array index {i}"), depth + 1)?;
+                validate_hint_stream_object(x, e, &HintPath::Index(path, i), depth + 1)?;
             }
             Ok(())
         }
         Object::Dict(d) => {
             for (key, e) in d.iter() {
-                let path = format!("{path} key {}", lossy(key));
-                validate_hint_stream_object(x, e, &path, depth + 1)?;
+                validate_hint_stream_object(x, e, &HintPath::Key(path, key), depth + 1)?;
             }
             Ok(())
         }
@@ -146,8 +166,7 @@ fn validate_hint_stream_dict(x: &XRefTable, d: &Dict, obj_nr: i64) -> Result<(),
         if key == b"Length" {
             continue;
         }
-        let path = format!("hint stream obj#{obj_nr} entry {}", lossy(key));
-        validate_hint_stream_object(x, o, &path, 0)?;
+        validate_hint_stream_object(x, o, &HintPath::Entry(obj_nr, key), 0)?;
     }
     Ok(())
 }
@@ -190,10 +209,8 @@ fn unrecoverable_object_read_error(e: &Error) -> bool {
         || e.is(Sentinel::ObjectReadBudget)
         || e.is_limit_exceeded()
         || e.is(Sentinel::CircularRef)
-        || matches!(
-            e.root(),
-            Error::Cancelled | Error::Alloc { .. } | Error::OutOfMemory | Error::Panic(_)
-        )
+        || e.is_fatal()
+        || matches!(e.root(), Error::Panic(_))
 }
 
 /// `dereferenceAndLoad`: parses the object of entry `obj_nr` and, for a stream, loads its

@@ -100,6 +100,8 @@ pub struct WriteContext {
     pub eol: &'static str,
     /// The write offset of every object written, by object number (`Table`).
     pub table: BTreeMap<i64, i64>,
+    /// How many of those were written as null, for `undelete_objects`.
+    null_objects: usize,
     /// True while objects are compressed into object streams.
     pub write_to_object_stream: bool,
     /// The number of the object stream that gets the next compressed object.
@@ -153,6 +155,7 @@ impl WriteContext {
             offset: 0,
             eol: "\n",
             table: BTreeMap::new(),
+            null_objects: 0,
             write_to_object_stream: false,
             current_obj_stream: None,
             obj_stream_held: None,
@@ -228,13 +231,25 @@ impl WriteContext {
 // -------------------------------------------------------------------------------------------------
 // The free list
 
-/// `UndeleteObject`: ensures an object is not recorded in the free list (e.g. after an indirect
-/// reference to a free object in the original file).
+/// `UndeleteObject`, for the `nulls` objects that were written as null: ensures they are not
+/// recorded in the free list (e.g. after an indirect reference to a free object in the original
+/// file). Go walks the list up to the object for each null object it writes; nothing reads the
+/// list before they are all written. So this stops behind the last of them, as an entry behind it
+/// may be in use: validation puts a blank page at the number of a free kid and leaves it on the
+/// list. An entry that is free and in `written` was written as null.
 ///
 /// # Errors
 /// The errors of `XRefTable::free`; [`Error::Panic`] where Go dereferences a nil offset;
-/// [`Error::Corrupt`] for a free list that runs in a circle.
-fn undelete_object(x: &mut XRefTable, obj_nr: i64) -> Result<(), Error> {
+/// [`Error::Corrupt`] for a free list that runs in a circle; [`Error::Cancelled`].
+fn undelete_objects(
+    x: &mut XRefTable,
+    written: &BTreeMap<i64, i64>,
+    mut nulls: usize,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    if nulls == 0 {
+        return Ok(());
+    }
     if x.free(0)?.is_none() {
         return Err(nil("nil free list head"));
     }
@@ -242,6 +257,7 @@ fn undelete_object(x: &mut XRefTable, obj_nr: i64) -> Result<(), Error> {
     let mut f = 0;
     // The list can not be longer than the table; a longer walk is a circle (Go loops for ever).
     for _ in 0..=x.table.len() {
+        check(cancel)?;
         let next = x
             .table
             .get(&f)
@@ -254,24 +270,28 @@ fn undelete_object(x: &mut XRefTable, obj_nr: i64) -> Result<(), Error> {
         let Some(entry) = x.free(next)? else {
             return Err(nil("nil free list entry"));
         };
-        if next == obj_nr {
-            let after = entry.offset.ok_or_else(|| nil("nil free list offset"))?;
-            let generation = entry
-                .generation
-                .ok_or_else(|| nil("nil free list generation"))?;
-            if let Some(prev) = x.table.get_mut(&f) {
-                prev.offset = Some(after);
+        if !written.contains_key(&next) {
+            f = next;
+            continue;
+        }
+        let after = entry.offset.ok_or_else(|| nil("nil free list offset"))?;
+        let generation = entry
+            .generation
+            .ok_or_else(|| nil("nil free list generation"))?;
+        if let Some(prev) = x.table.get_mut(&f) {
+            prev.offset = Some(after);
+        }
+        if let Some(e) = x.table.get_mut(&next) {
+            e.offset = None;
+            if generation > 0 {
+                e.generation = Some(generation - 1);
             }
-            if let Some(e) = x.table.get_mut(&next) {
-                e.offset = None;
-                if generation > 0 {
-                    e.generation = Some(generation - 1);
-                }
-                e.free = false;
-            }
+            e.free = false;
+        }
+        nulls -= 1;
+        if nulls == 0 {
             return Ok(());
         }
-        f = next;
     }
     Err(Error::Corrupt("free list is circular".into()))
 }
@@ -429,7 +449,9 @@ fn write_objects(
     write_document_info_dict(ctx, w, cancel)?;
     // Write the off-spec additional streams as declared in the PDF trailer.
     write_additional_streams(cancel)?;
-    write_encrypt_dict(ctx, w)
+    write_encrypt_dict(ctx, w)?;
+    // Ensure no null object has an entry in the free list.
+    undelete_objects(&mut ctx.xref, &w.table, w.null_objects, cancel)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -790,6 +812,39 @@ fn int64_to_buf(i: i64, byte_count: usize) -> Vec<u8> {
     }
 }
 
+/// The three fields of the xref stream row for object `j`, entry `i` of the list.
+fn xref_stream_row(ctx: &Context, w: &WriteContext, i: usize, j: i64) -> Result<[i64; 3], Error> {
+    let entry = ctx
+        .xref
+        .table
+        .get(&j)
+        .ok_or_else(|| nil("nil xref entry"))?;
+    if entry.free {
+        // Unused.
+        let next = entry.offset.ok_or_else(|| nil("nil offset"))?;
+        let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
+        return Ok([0, next, generation]);
+    }
+    if entry.compressed {
+        // In use, compressed into an object stream.
+        let stm = entry
+            .object_stream
+            .ok_or_else(|| nil("nil object stream"))?;
+        let ind = entry
+            .object_stream_ind
+            .ok_or_else(|| nil("nil object stream index"))?;
+        return Ok([2, stm, ind]);
+    }
+    // In use, uncompressed. Go names the index in the loop, not the object, here.
+    let off = w
+        .table
+        .get(&j)
+        .copied()
+        .ok_or_else(|| Error::Corrupt(format!("missing write offset for obj #{i}")))?;
+    let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
+    Ok([1, off, generation])
+}
+
 /// `createXRefStream`: the content of the xref stream for the objects `obj_nrs`, with the `W`
 /// widths, and its `/Index` array.
 fn create_xref_stream(
@@ -810,47 +865,12 @@ fn create_xref_stream(
     for (i, &j) in obj_nrs.iter().enumerate() {
         check(cancel)?;
 
-        let entry = ctx
-            .xref
-            .table
-            .get(&j)
-            .ok_or_else(|| nil("nil xref entry"))?;
-        let (s1, s2, s3) = if entry.free {
-            // Unused.
-            let next = entry.offset.ok_or_else(|| nil("nil offset"))?;
-            let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
-            (
-                int64_to_buf(0, i1),
-                int64_to_buf(next, i2),
-                int64_to_buf(generation, i3),
-            )
-        } else if entry.compressed {
-            // In use, compressed into an object stream.
-            let stm = entry
-                .object_stream
-                .ok_or_else(|| nil("nil object stream"))?;
-            let ind = entry
-                .object_stream_ind
-                .ok_or_else(|| nil("nil object stream index"))?;
-            (
-                int64_to_buf(2, i1),
-                int64_to_buf(stm, i2),
-                int64_to_buf(ind, i3),
-            )
-        } else {
-            // In use, uncompressed. Go names the index in the loop, not the object, here.
-            let off = w
-                .table
-                .get(&j)
-                .copied()
-                .ok_or_else(|| Error::Corrupt(format!("missing write offset for obj #{i}")))?;
-            let generation = entry.generation.ok_or_else(|| nil("nil generation"))?;
-            (
-                int64_to_buf(1, i1),
-                int64_to_buf(off, i2),
-                int64_to_buf(generation, i3),
-            )
-        };
+        let [f1, f2, f3] = xref_stream_row(ctx, w, i, j)?;
+        let (s1, s2, s3) = (
+            int64_to_buf(f1, i1),
+            int64_to_buf(f2, i2),
+            int64_to_buf(f3, i3),
+        );
 
         let n = s1.len() + s2.len() + s3.len();
         held.grow_by(n as u64)?;
@@ -949,8 +969,16 @@ fn write_xref_stream(
 
     let i2_base = size.max(offset);
     let i1 = 1; // 0, 1 or 2 always fit into 1 byte.
-    let i2 = byte_len(i2_base);
-    let i3 = 2; // scale for the max object stream index <= 0xffff
+    let mut i2 = byte_len(i2_base);
+    let mut i3 = 2; // the largest object stream index is <= 0xffff
+    // A repaired file can have a larger generation: a field that is too narrow for one value
+    // shifts every row behind it.
+    for (i, &j) in obj_nrs.iter().enumerate() {
+        check(cancel)?;
+        let [_, f2, f3] = xref_stream_row(ctx, w, i, j)?;
+        i2 = i2.max(byte_len(f2));
+        i3 = i3.max(byte_len(f3));
+    }
 
     sd.dict.insert(
         b"W",

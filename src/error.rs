@@ -238,6 +238,16 @@ impl Error {
         e
     }
 
+    /// Whether the error says nothing about the document: the caller cancelled, or the memory
+    /// budget is used up. What skips or removes an object that is not valid, or repairs a table, must
+    /// return such an error, or the result has lost a good entry.
+    pub(crate) fn is_fatal(&self) -> bool {
+        matches!(
+            self.root(),
+            Error::Cancelled | Error::Alloc { .. } | Error::OutOfMemory
+        )
+    }
+
     /// `errors.Is(err, model.ErrLimitExceeded)`.
     pub fn is_limit_exceeded(&self) -> bool {
         matches!(self.root(), Error::Limit(_))

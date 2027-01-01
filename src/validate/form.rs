@@ -32,7 +32,6 @@
 //! * A cancelled validation is not swallowed where relaxed validation deletes a corrupt
 //!   appearance entry.
 
-use super::Validator;
 use super::action::{
     validate_additional_actions_with_owner, validate_form_actions_on_page, with_form_action_pages,
 };
@@ -46,13 +45,16 @@ use super::object::{
 use super::page::validate_resource_dict;
 use super::state::{SigType, Signature};
 use super::xobject::{validate_xobject_stream_dict, validate_xobject_stream_dict_contents};
-use crate::annotation::{AnnotationType, PgAnnots, rect_for_array, rect_short_string};
+use super::{Validator, check_cancel};
+use crate::annotation::{AnnotationType, rect_for_array, rect_short_string};
 use crate::error::{Error, Sentinel};
+use crate::ledger::Held;
 use crate::model::deref::type_name;
 use crate::model::{Entry, EntryObject, Version, XRefTable};
 use crate::object::text::string_or_hex_literal;
 use crate::object::{Array, Dict, Object, Rect, Ref};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -134,7 +136,7 @@ fn validate_appearance_entry(
         return Ok(());
     };
     match validate_appearance_dict_entry(v, &o) {
-        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(e) if e.is_fatal() => Err(e),
         Err(_) => {
             d.delete(entry_name.as_bytes());
             Ok(())
@@ -482,7 +484,7 @@ fn validate_form_field_parts(
     requires_da: bool,
 ) -> Result<(), Error> {
     // dict represents a terminal field and must have Subtype "Widget"
-    if validate_name_entry(
+    if let Err(e) = validate_name_entry(
         v.x,
         d,
         "formFieldDict",
@@ -490,9 +492,10 @@ fn validate_form_field_parts(
         REQUIRED,
         Version::V10,
         Some(&|s: &[u8]| s == b"Widget"),
-    )
-    .is_err()
-    {
+    ) {
+        if e.is_fatal() {
+            return Err(e);
+        }
         d.set(b"Subtype", Object::name("Widget"));
     }
 
@@ -673,7 +676,7 @@ fn validate_form_field_dict_depth(
     visit: &mut FormFieldVisit,
 ) -> Result<(), Error> {
     let obj_nr = ir.num;
-    v.x.check_recursion_depth("form field tree", depth)?;
+    let _level = v.enter_level("form field tree", depth)?;
     visit
         .enter(obj_nr)
         .map_err(|e| e.context(format!("form field obj#{obj_nr}")))?;
@@ -725,9 +728,14 @@ fn validate_form_co(
 // The interactive form dictionary
 
 /// `validateFormXFAArray` (12.7.8): pairs of a string and a stream.
-fn validate_form_xfa_array(x: &mut XRefTable, a: &[Object]) -> Result<(), Error> {
+fn validate_form_xfa_array(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    a: &[Object],
+) -> Result<(), Error> {
     validate_array_pairs(a, "AcroForm", "XFA", 1)?;
     for (i, v) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         if v.is_null() {
             return Err(Error::Validation(format!(
                 "AcroForm XFA[{i}]: missing entry"
@@ -754,7 +762,12 @@ fn validate_form_xfa_array(x: &mut XRefTable, a: &[Object]) -> Result<(), Error>
 }
 
 /// `validateFormXFA` (12.7.8): a stream or an array.
-fn validate_form_xfa(x: &mut XRefTable, d: &Dict, since: Version) -> Result<(), Error> {
+fn validate_form_xfa(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    since: Version,
+) -> Result<(), Error> {
     let Some(raw) = d.find(b"XFA").cloned() else {
         return Ok(());
     };
@@ -770,7 +783,7 @@ fn validate_form_xfa(x: &mut XRefTable, d: &Dict, since: Version) -> Result<(), 
         }
         // no further processing
         Object::Stream(_) => {}
-        Object::Array(a) => validate_form_xfa_array(x, &a)?,
+        Object::Array(a) => validate_form_xfa_array(x, cancel, &a)?,
         other => {
             return Err(Error::Validation(format!(
                 "AcroForm XFA: expected stream dict or array, got {}",
@@ -852,7 +865,7 @@ fn validate_form_entries(
     )?;
 
     // XFA: optional, since 1.5, stream or array
-    validate_form_xfa(v.x, d, since)
+    validate_form_xfa(v.x, v.cancel, d, since)
 }
 
 /// `handleSelfReferentialAcroForm`: an `AcroForm` that refers to the catalog is removed.
@@ -890,12 +903,14 @@ fn non_widget_annotation(x: &mut XRefTable, d: &Dict) -> bool {
 /// widgets, and whether there were some.
 fn remove_non_widget_annotations_from_form_fields(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     arr: &[Object],
-) -> (Array, bool) {
+) -> Result<(Array, bool), Error> {
     let mut cleaned = Array::new();
     let mut removed = false;
 
     for value in arr {
+        check_cancel(cancel)?;
         if let Object::Ref(ir) = value
             && let Ok(Some(d)) = x.dereference_dict_ref(*ir).map(|d| d.cloned())
             && non_widget_annotation(x, &d)
@@ -906,19 +921,24 @@ fn remove_non_widget_annotations_from_form_fields(
         cleaned.push(value.clone());
     }
 
-    (cleaned, removed)
+    Ok((cleaned, removed))
 }
 
 /// `acroFormFieldsArray`: the `Fields` array `o` of the interactive form dictionary `d`, without
 /// the annotations that are no widgets (`d` gets the array if there were some).
-fn acro_form_fields_array(x: &mut XRefTable, d: &mut Dict, o: &Object) -> Result<Array, Error> {
+fn acro_form_fields_array(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &mut Dict,
+    o: &Object,
+) -> Result<Array, Error> {
     let arr = x
         .dereference_array(o)
         .map_err(|e| e.context("Fields: dereference array"))?
         .cloned()
         .unwrap_or_default();
 
-    let (arr, removed) = remove_non_widget_annotations_from_form_fields(x, &arr);
+    let (arr, removed) = remove_non_widget_annotations_from_form_fields(x, cancel, &arr)?;
     if removed {
         d.set(b"Fields", Object::Array(arr.clone()));
     }
@@ -985,7 +1005,7 @@ fn validate_form_context_pass(
         return Ok(());
     };
 
-    let arr = acro_form_fields_array(v.x, &mut d, &o)?;
+    let arr = acro_form_fields_array(v.x, v.cancel, &mut d, &o)?;
     if arr.is_empty() {
         // Fix empty AcroForm dict.
         root.delete(b"AcroForm");
@@ -1031,46 +1051,69 @@ fn validate_form_context_pass(
 // ---------------------------------------------------------------------------------------------
 // Form fields against page annotations
 
-/// `locateAnnForAPAndRect`: the widget annotation with the appearance and the rectangle of the
-/// field `d` that comes first by page and object number.
-fn locate_ann_for_ap_and_rect(
-    d: &Dict,
-    r: &Rect,
-    page_annots: &BTreeMap<i64, PgAnnots>,
-) -> Option<Ref> {
-    let ap_obj_nr = d.indirect_ref_entry(b"AP")?.num;
-    let rect = rect_short_string(r);
-    let mut best: Option<(i64, i64)> = None;
-    for (page, m) in page_annots {
-        let Some(annots) = m.get(&AnnotationType::Widget) else {
-            continue;
+/// The widget annotations of all pages, collected once: a form can have as many fields as the
+/// pages have widgets.
+struct WidgetIndex {
+    /// The references of the page annotations.
+    refs: BTreeSet<Ref>,
+    /// The object number of the widget that comes first by page and object number, by the
+    /// appearance and the rectangle.
+    by_ap_and_rect: BTreeMap<(i64, String), i64>,
+    held: Held,
+}
+
+impl WidgetIndex {
+    fn new(v: &Validator<'_>) -> Result<WidgetIndex, Error> {
+        let mut index = WidgetIndex {
+            refs: BTreeSet::new(),
+            by_ap_and_rect: BTreeMap::new(),
+            held: v.x.mem().hold(),
         };
-        for (candidate, ann) in &annots.map {
-            if *candidate <= 0 || ann.rect_string() != rect || ann.ap_obj_nr != ap_obj_nr {
+        for m in v.x.vstate.page_annots.values() {
+            let Some(annots) = m.get(&AnnotationType::Widget) else {
                 continue;
-            }
-            if best.is_none_or(|(p, o)| *page < p || (*page == p && *candidate < o)) {
-                best = Some((*page, *candidate));
+            };
+            // Each set and map is a B-tree about half full.
+            index
+                .held
+                .grow_by((2 * size_of::<Ref>() * annots.ind_refs.len()) as u64)?;
+            index.refs.extend(&annots.ind_refs);
+            for (candidate, ann) in annots.map.range(1..) {
+                v.check()?;
+                let rect = ann.rect_string();
+                let n = 2 * size_of::<((i64, String), i64)>() + rect.len();
+                index.held.grow_by(n as u64)?;
+                index
+                    .by_ap_and_rect
+                    .entry((ann.ap_obj_nr, rect))
+                    .or_insert(*candidate);
             }
         }
+        Ok(index)
     }
-    best.map(|(_, obj_nr)| Ref {
-        num: obj_nr,
-        generation: 0,
-    })
+
+    /// `locateAnnForAPAndRect`: the widget annotation with the appearance and the rectangle of
+    /// the field `d` that comes first by page and object number.
+    fn locate(&self, d: &Dict, r: &Rect) -> Option<Ref> {
+        let ap_obj_nr = d.indirect_ref_entry(b"AP")?.num;
+        let num = *self
+            .by_ap_and_rect
+            .get(&(ap_obj_nr, rect_short_string(r)))?;
+        Some(Ref { num, generation: 0 })
+    }
 }
 
 /// `pageAnnotIndRefForAcroField`: the page annotation that stands for the field `ind_ref`.
-fn page_annot_ind_ref_for_acro_field(x: &mut XRefTable, ind_ref: Ref) -> Result<Ref, Error> {
+fn page_annot_ind_ref_for_acro_field(
+    x: &mut XRefTable,
+    widgets: &WidgetIndex,
+    ind_ref: Ref,
+) -> Result<Ref, Error> {
     let obj_nr = ind_ref.num;
 
     // indRef should be part of a page annotation dict.
-    for m in x.vstate.page_annots.values() {
-        if let Some(annots) = m.get(&AnnotationType::Widget)
-            && annots.ind_refs.contains(&ind_ref)
-        {
-            return Ok(ind_ref);
-        }
+    if widgets.refs.contains(&ind_ref) {
+        return Ok(ind_ref);
     }
 
     // form field is duplicated, retrieve corresponding page annotation for Rect, AP
@@ -1107,15 +1150,17 @@ fn page_annot_ind_ref_for_acro_field(x: &mut XRefTable, ind_ref: Ref) -> Result<
         }
     }
 
-    Ok(locate_ann_for_ap_and_rect(&d, &r, &x.vstate.page_annots).unwrap_or(ind_ref))
+    Ok(widgets.locate(&d, &r).unwrap_or(ind_ref))
 }
 
 /// `fixFormFieldsArray`.
-fn fix_form_fields_array(x: &mut XRefTable, arr: &[Object]) -> Result<Array, Error> {
+fn fix_form_fields_array(v: &mut Validator<'_>, arr: &[Object]) -> Result<Array, Error> {
+    let widgets = WidgetIndex::new(v)?;
     let mut arr1 = Array::new();
     for (i, obj) in arr.iter().enumerate() {
+        v.check()?;
         let ir = expect_ref(obj, &format!("AcroForm Fields[{i}]"))?;
-        let ind_ref = page_annot_ind_ref_for_acro_field(x, ir)
+        let ind_ref = page_annot_ind_ref_for_acro_field(v.x, &widgets, ir)
             .map_err(|e| e.context(format!("AcroForm Fields[{i}]: resolve page annotation")))?;
         arr1.push(Object::Ref(ind_ref));
     }
@@ -1130,31 +1175,33 @@ fn fix_form_fields_array(x: &mut XRefTable, arr: &[Object]) -> Result<Array, Err
 /// # Errors
 /// [`Error::Validation`] for a `Fields` entry that is no array or reference or an element that is
 /// no reference, and the errors of the lookups.
-pub fn validate_form_fields_against_page_annotations(x: &mut XRefTable) -> Result<(), Error> {
-    let Some(o) = x.form.as_ref().and_then(|f| f.find(b"Fields")).cloned() else {
+pub fn validate_form_fields_against_page_annotations(v: &mut Validator<'_>) -> Result<(), Error> {
+    let Some(o) = v.x.form.as_ref().and_then(|f| f.find(b"Fields")).cloned() else {
         return Ok(());
     };
 
     match o {
         Object::Ref(ind_ref) => {
-            let arr = x
-                .dereference_array(&o)
-                .map_err(|e| e.context("AcroForm Fields: dereference array"))?
-                .cloned()
-                .unwrap_or_default();
-            let arr = fix_form_fields_array(x, &arr)?;
-            let Some(entry) = x.entry_mut(ind_ref.num) else {
+            let arr =
+                v.x.dereference_array(&o)
+                    .map_err(|e| e.context("AcroForm Fields: dereference array"))?
+                    .cloned()
+                    .unwrap_or_default();
+            let arr = fix_form_fields_array(v, &arr)?;
+            let Some(entry) = v.x.entry_mut(ind_ref.num) else {
                 return Err(Error::Panic("nil pointer dereference"));
             };
             entry.object = Some(EntryObject::Obj(Object::Array(arr)));
             Ok(())
         }
         Object::Array(arr) => {
-            let arr = fix_form_fields_array(x, &arr)?;
-            let ind_ref = x.ind_ref_for_new_object(Object::Array(arr)).map_err(|e| {
-                e.context("AcroForm Fields: create repaired fields array reference")
-            })?;
-            if let Some(form) = x.form.as_mut() {
+            let arr = fix_form_fields_array(v, &arr)?;
+            let ind_ref =
+                v.x.ind_ref_for_new_object(Object::Array(arr))
+                    .map_err(|e| {
+                        e.context("AcroForm Fields: create repaired fields array reference")
+                    })?;
+            if let Some(form) = v.x.form.as_mut() {
                 form.set(b"Fields", Object::Ref(ind_ref));
             }
             Ok(())
@@ -1247,7 +1294,7 @@ fn validate_form_hierarchy_node(
     visit: &mut FormHierarchyVisit,
 ) -> Result<(), Error> {
     v.check()?;
-    v.x.check_recursion_depth("form field tree", depth)?;
+    let _level = v.enter_level("form field tree", depth)?;
     let n = visit.enter(ir)?;
     let result = validate_form_hierarchy_children(v, ir, n, depth, visit);
     visit.leave(n);
@@ -1279,7 +1326,7 @@ fn validate_form_hierarchy_children(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::annotation::{Annot, Annotation};
+    use crate::annotation::{Annot, Annotation, PgAnnots};
     use crate::config::Config;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1490,13 +1537,21 @@ mod tests {
         let mut x = table();
         let pairs = vec![Object::string("template"), Object::Null];
         // A null stream is no stream.
-        assert!(validate_form_xfa_array(&mut x, &pairs).is_err());
+        assert!(validate_form_xfa_array(&mut x, &AtomicBool::new(false), &pairs).is_err());
         let odd = vec![Object::string("a")];
-        assert!(validate_form_xfa_array(&mut x, &odd).is_err());
-        assert!(validate_form_xfa_array(&mut x, &[]).is_err());
+        assert!(validate_form_xfa_array(&mut x, &AtomicBool::new(false), &odd).is_err());
+        assert!(validate_form_xfa_array(&mut x, &AtomicBool::new(false), &[]).is_err());
         let d = dict(&[("XFA", Object::Integer(1))]);
-        assert!(validate_form_xfa(&mut x, &d, Version::V15).is_err());
-        assert!(validate_form_xfa(&mut x, &Dict::default(), Version::V15).is_ok());
+        assert!(validate_form_xfa(&mut x, &AtomicBool::new(false), &d, Version::V15).is_err());
+        assert!(
+            validate_form_xfa(
+                &mut x,
+                &AtomicBool::new(false),
+                &Dict::default(),
+                Version::V15
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1513,7 +1568,9 @@ mod tests {
         x.table.insert(1, Entry::gen0(Object::Dict(annot)));
         x.table.insert(2, Entry::gen0(Object::Dict(widget)));
         let arr = vec![Object::Ref(r(1)), Object::Ref(r(2)), Object::Ref(r(3))];
-        let (cleaned, removed) = remove_non_widget_annotations_from_form_fields(&mut x, &arr);
+        let (cleaned, removed) =
+            remove_non_widget_annotations_from_form_fields(&mut x, &AtomicBool::new(false), &arr)
+                .unwrap();
         assert!(removed);
         assert_eq!(cleaned.len(), 2);
         assert!(matches!(&cleaned[0], Object::Ref(q) if q.num == 2));
@@ -1564,7 +1621,11 @@ mod tests {
             "Fields",
             Object::Array(vec![Object::Ref(r(10)), Object::Ref(r(30))]),
         )]));
-        validate_form_fields_against_page_annotations(&mut x).unwrap();
+        validate_form_fields_against_page_annotations(&mut Validator::new(
+            &mut x,
+            &AtomicBool::new(false),
+        ))
+        .unwrap();
         let Some(Object::Ref(new)) = x.form.as_ref().and_then(|f| f.find(b"Fields")).cloned()
         else {
             panic!("Fields is a reference now");
@@ -1582,7 +1643,11 @@ mod tests {
         x.table
             .insert(40, Entry::gen0(Object::Array(vec![Object::Ref(r(10))])));
         x.form = Some(dict(&[("Fields", Object::Ref(r(40)))]));
-        validate_form_fields_against_page_annotations(&mut x).unwrap();
+        validate_form_fields_against_page_annotations(&mut Validator::new(
+            &mut x,
+            &AtomicBool::new(false),
+        ))
+        .unwrap();
         assert!(matches!(
             x.table.get(&40).and_then(|e| e.object.as_ref()),
             Some(EntryObject::Obj(Object::Array(a))) if matches!(&a[..], [Object::Ref(q)] if q.num == 30)
@@ -1590,7 +1655,13 @@ mod tests {
 
         // Anything else is an error.
         x.form = Some(dict(&[("Fields", Object::Integer(1))]));
-        assert!(validate_form_fields_against_page_annotations(&mut x).is_err());
+        assert!(
+            validate_form_fields_against_page_annotations(&mut Validator::new(
+                &mut x,
+                &AtomicBool::new(false)
+            ))
+            .is_err()
+        );
     }
 
     #[test]

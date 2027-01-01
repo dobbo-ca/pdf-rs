@@ -53,8 +53,8 @@
 //!   caller's entries and the caller none of the callee's, as the slice does, in O(log n).
 //! * The message of `corrupt "Kids" entry` has no dump of the dictionary.
 //! * Cancellation: Go checks its context where `contextutil.Check` is; the same places check
-//!   the cancel flag here. `CacheFormFonts` and `OptimizeContext` have no way to be
-//!   interrupted in Go either, but `optimize_xref_table` and the API call take the flag.
+//!   the cancel flag here, and so does `CacheFormFonts` per name, which has no way to be
+//!   interrupted in Go. A font that several names refer to is registered once, for the first.
 //! * Every map of Go that is ranged over is visited in sorted order (docs/design.md section
 //!   10).
 //! * The registries of the [`OptimizationContext`] are charged to the ledger as they grow
@@ -78,6 +78,7 @@ use crate::object::{Dict, Object, Ref, StreamDict, array_copy_bytes};
 use crate::write::RedundantObjs;
 use frame::{Cont, Loc, ObjectStack, Peek, Step, container, error_path};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -300,15 +301,60 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// `qualifiedRName`.
-fn qualified_rname(prefix: &[u8], r_name: &[u8]) -> Vec<u8> {
-    if prefix.is_empty() {
-        return r_name.to_vec();
+/// The bytes of a [`QName`] that an error text shows; more is cut and ends in `...`.
+const QNAME_TEXT_CAP: usize = 4096;
+
+/// `qualifiedRName`: a resource name behind the names of the form XObjects and graphics states
+/// around it. The text (`a.b.c`) grows with the nesting, so the resource walk passes the parts
+/// down and the text is made only where it is kept ([`QName::text`]) or reported (`Display`).
+#[derive(Clone, Copy)]
+struct QName<'a> {
+    prefix: Option<&'a QName<'a>>,
+    name: &'a [u8],
+}
+
+impl QName<'_> {
+    /// The names, the outermost first, and the dots between them. An empty prefix adds nothing to
+    /// a name, not even a dot.
+    fn parts(&self) -> Vec<&[u8]> {
+        let mut parts = vec![self.name];
+        let mut prefix = self.prefix;
+        while let Some(q) = prefix {
+            parts.extend([b".".as_slice(), q.name]);
+            prefix = q.prefix;
+        }
+        while parts.len() > 1 && parts.last().is_some_and(|p| p.is_empty()) {
+            parts.truncate(parts.len() - 2);
+        }
+        parts.reverse();
+        parts
     }
-    let mut v = prefix.to_vec();
-    v.push(b'.');
-    v.extend_from_slice(r_name);
-    v
+
+    /// The text, charged before it is made.
+    fn text(&self, mem: &Mem) -> Result<(Vec<u8>, Held), Error> {
+        let parts = self.parts();
+        let n: usize = parts.iter().map(|p| p.len()).sum();
+        let held = mem.charge(n as u64)?;
+        let mut text = Vec::new();
+        text.try_reserve_exact(n)?;
+        for part in parts {
+            text.extend_from_slice(part);
+        }
+        Ok((text, held))
+    }
+}
+
+/// The text, lossily and cut after [`QNAME_TEXT_CAP`] bytes: an error has one per nested form.
+impl fmt::Display for QName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts = self.parts();
+        let bytes = parts.into_iter().flatten().copied();
+        let mut text: Vec<u8> = bytes.take(QNAME_TEXT_CAP + 1).collect();
+        let cut = text.len() > QNAME_TEXT_CAP;
+        text.truncate(QNAME_TEXT_CAP);
+        f.write_str(&String::from_utf8_lossy(&text))?;
+        f.write_str(if cut { "..." } else { "" })
+    }
 }
 
 /// `registerFontDictObjNr`, charged to `held` first.
@@ -333,7 +379,7 @@ fn register_font_dict_obj_nr(
 fn new_font_object(
     x: &mut XRefTable,
     font_dict: &Dict,
-    resource_name: &[u8],
+    resource_name: Vec<u8>,
     prefix: &[u8],
     font_name: &[u8],
 ) -> FontObject {
@@ -352,7 +398,7 @@ fn new_font_object(
     }
 
     FontObject {
-        resource_names: vec![resource_name.to_vec()],
+        resource_names: vec![resource_name],
         prefix: prefix.to_vec(),
         font_name: font_name.to_vec(),
         subtype_name: subtype,
@@ -363,14 +409,19 @@ fn new_font_object(
 /// `CacheFormFonts`: caches the fonts of the default resources of the interactive form.
 ///
 /// # Errors
-/// The errors of the form font resources, with the context `form font resources`; for a font,
-/// the errors of the dereference or of the font name, with the context `form font obj#N`.
-pub fn cache_form_fonts(ctx: &mut Context) -> Result<(), Error> {
-    cache_form_fonts_in(&mut ctx.xref, &mut OptimizationContext::new())
+/// [`Error::Cancelled`]; the errors of the form font resources, with the context `form font
+/// resources`; for a font, the errors of the dereference or of the font name, with the context
+/// `form font obj#N`.
+pub fn cache_form_fonts(ctx: &mut Context, cancel: &AtomicBool) -> Result<(), Error> {
+    cache_form_fonts_in(&mut ctx.xref, &mut OptimizationContext::new(), cancel)
 }
 
 /// `CacheFormFonts` with the optimization context given.
-fn cache_form_fonts_in(xref: &mut XRefTable, o: &mut OptimizationContext) -> Result<(), Error> {
+fn cache_form_fonts_in(
+    xref: &mut XRefTable,
+    o: &mut OptimizationContext,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
     let d = font_name::form_font_res_dict(xref)
         .map_err(|e| e.context("form font resources"))?
         .unwrap_or_default();
@@ -380,10 +431,15 @@ fn cache_form_fonts_in(xref: &mut XRefTable, o: &mut OptimizationContext) -> Res
 
     // Iterate over the font resource dictionary.
     for (r_name, v) in d.iter() {
+        check(cancel)?;
         let Object::Ref(ir) = v else {
             continue;
         };
         let obj_nr = ir.num;
+        // Many names can refer to one font.
+        if o.form_font_objects.contains_key(&obj_nr) {
+            continue;
+        }
 
         let font_dict = match xref.dereference_font_dict(*ir) {
             Ok(Some(fd)) => fd.clone(),
@@ -399,7 +455,7 @@ fn cache_form_fonts_in(xref: &mut XRefTable, o: &mut OptimizationContext) -> Res
 
         register_font_dict_obj_nr(o, &mut held, &f_name, obj_nr)?;
 
-        let font_obj = new_font_object(xref, &font_dict, r_name, &prefix, &f_name);
+        let font_obj = new_font_object(xref, &font_dict, r_name.clone(), &prefix, &f_name);
         held.grow_by(font_object_bytes(&font_obj))?;
         o.form_font_objects.insert(obj_nr, font_obj);
     }
@@ -808,7 +864,7 @@ impl Optimizer<'_> {
         &mut self,
         rdict: &Loc,
         page_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
     ) -> Result<(), Error> {
         self.page_fonts(page_nr)?;
         let mut recorded_corrupt = false;
@@ -834,7 +890,10 @@ impl Optimizer<'_> {
                 _ => continue,
             };
             let obj_nr = ir.num;
-            let q_name = qualified_rname(r_name_prefix, &r_name);
+            let q_name = QName {
+                prefix,
+                name: &r_name,
+            };
 
             if self.o.font_objects.contains_key(&obj_nr) {
                 // This font has already been registered.
@@ -852,18 +911,18 @@ impl Optimizer<'_> {
             // Get the unique font name.
             let (prefix, f_name) = font_name::name(self.x, &font_dict, obj_nr).map_err(|e| {
                 e.context(format!(
-                    "font resource {} obj#{obj_nr}: parse font name",
-                    lossy(&q_name)
+                    "font resource {q_name} obj#{obj_nr}: parse font name"
                 ))
             })?;
 
+            let (text, _text) = q_name.text(self.x.mem())?;
+
             // Check if the font dict is a duplicate and if so get the number of the original.
             let original = self
-                .handle_duplicate_font_object(&font_dict, &f_name, &q_name, obj_nr, page_nr)
+                .handle_duplicate_font_object(&font_dict, &f_name, &text, obj_nr, page_nr)
                 .map_err(|e| {
                     e.context(format!(
-                        "font resource {} obj#{obj_nr}: duplicate check",
-                        lossy(&q_name)
+                        "font resource {q_name} obj#{obj_nr}: duplicate check"
                     ))
                 })?;
 
@@ -877,7 +936,7 @@ impl Optimizer<'_> {
             }
 
             register_font_dict_obj_nr(self.o, &mut self.held, &f_name, obj_nr)?;
-            let font_obj = new_font_object(self.x, &font_dict, &q_name, &prefix, &f_name);
+            let font_obj = new_font_object(self.x, &font_dict, text, &prefix, &f_name);
             self.held.grow_by(font_object_bytes(&font_obj))?;
             self.o.font_objects.insert(obj_nr, font_obj);
             self.page_fonts(page_nr)?.insert(obj_nr);
@@ -1019,42 +1078,40 @@ impl Optimizer<'_> {
     fn optimize_xobject_image(
         &mut self,
         sd: &StreamDict,
-        r_name_prefix: &[u8],
-        r_name: &[u8],
+        q_name: &QName<'_>,
         rdict: &Loc,
         obj_nr: i64,
         page_nr: i64,
     ) -> Result<(), Error> {
-        let q_name = qualified_rname(r_name_prefix, r_name);
+        let (text, _text) = q_name.text(self.x.mem())?;
 
         // Check if the image is a duplicate and if so get the number of the original.
         let (original, already_duplicate) = self
-            .handle_duplicate_image_object(sd, &q_name, obj_nr, page_nr)
+            .handle_duplicate_image_object(sd, &text, obj_nr, page_nr)
             .map_err(|e| {
                 e.context(format!(
-                    "image resource {} obj#{obj_nr}: duplicate check",
-                    lossy(&q_name)
+                    "image resource {q_name} obj#{obj_nr}: duplicate check"
                 ))
             })?;
 
         if let Some(original) = original {
             // We have identified a redundant image! Update the xobject resource dict so that
-            // r_name points to the original.
+            // the name points to the original.
             let kept = self.kept_ref(original);
             self.x.increment_ref_count(kept);
-            self.set(rdict, r_name, Object::Ref(kept));
+            self.set(rdict, q_name.name, Object::Ref(kept));
             return Ok(());
         }
 
         if !already_duplicate {
             // Register the new image dict.
             self.held.grow_by(
-                2 * (8 + size_of::<ImageObject>() as u64) + 16 + image_name_bytes(&q_name),
+                2 * (8 + size_of::<ImageObject>() as u64) + 16 + image_name_bytes(&text),
             )?;
             self.o.image_objects.insert(
                 obj_nr,
                 ImageObject {
-                    resource_names: BTreeMap::from([(page_nr, q_name)]),
+                    resource_names: BTreeMap::from([(page_nr, text)]),
                 },
             );
         }
@@ -1151,51 +1208,40 @@ impl Optimizer<'_> {
         form: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name: &[u8],
+        q_name: &QName<'_>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
-        let d = self.sub_dict(form, b"Resources").map_err(|e| {
-            e.context(format!(
-                "form resource {}: dereference resources",
-                lossy(r_name)
-            ))
-        })?;
+        let d = self
+            .sub_dict(form, b"Resources")
+            .map_err(|e| e.context(format!("form resource {q_name}: dereference resources")))?;
         if let Some(d) = d {
             // Optimize image and font resources.
-            self.optimize_resources(&d, page_nr, page_obj_nr, r_name, vis)
-                .map_err(|e| {
-                    e.context(format!(
-                        "form resource {}: optimize resources",
-                        lossy(r_name)
-                    ))
-                })?;
+            self.optimize_resources(&d, page_nr, page_obj_nr, Some(q_name), vis)
+                .map_err(|e| e.context(format!("form resource {q_name}: optimize resources")))?;
         }
         Ok(())
     }
 
-    /// `optimizeForm`: the form XObject `obj_nr`, which `r_name` of the dictionary at `rdict`
+    /// `optimizeForm`: the form XObject `obj_nr`, which `q_name` of the dictionary at `rdict`
     /// refers to.
     fn optimize_form(
         &mut self,
         obj_nr: i64,
-        r_name_prefix: &[u8],
-        r_name: &[u8],
+        q_name: &QName<'_>,
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         self.check()?;
-        let q_name = qualified_rname(r_name_prefix, r_name);
         let duplicate = self.optimize_xobject_form(obj_nr).map_err(|e| {
             e.context(format!(
-                "form XObject {} obj#{obj_nr}: optimize usage",
-                lossy(&q_name)
+                "form XObject {q_name} obj#{obj_nr}: optimize usage"
             ))
         })?;
 
         if let Some(kept) = duplicate {
-            self.set(rdict, r_name, Object::Ref(kept));
+            self.set(rdict, q_name.name, Object::Ref(kept));
             return Ok(());
         }
 
@@ -1215,7 +1261,7 @@ impl Optimizer<'_> {
             }
             vis.push(r)?;
         }
-        let result = self.optimize_form_resources(&form, page_nr, page_obj_nr, &q_name, vis);
+        let result = self.optimize_form_resources(&form, page_nr, page_obj_nr, q_name, vis);
         vis.reset(mark);
         result
     }
@@ -1230,7 +1276,7 @@ impl Optimizer<'_> {
         &mut self,
         dict: &Dict,
         vis: &mut Visited,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
@@ -1247,6 +1293,7 @@ impl Optimizer<'_> {
         // Go appends a pointer to the reference here. No lookup compares equal to a pointer, so
         // nothing is added.
 
+        let q_name = QName { prefix, name: b"G" };
         let obj_nr = ir.num;
         let Some(sd) = self
             .x
@@ -1267,21 +1314,13 @@ impl Optimizer<'_> {
         };
 
         if subtype == b"Image" {
-            self.optimize_xobject_image(&sd, r_name_prefix, b"G", rdict, obj_nr, page_nr)
+            self.optimize_xobject_image(&sd, &q_name, rdict, obj_nr, page_nr)
                 .map_err(|e| e.context("SMask G image"))?;
         }
 
         if subtype == b"Form" {
-            self.optimize_form(
-                obj_nr,
-                r_name_prefix,
-                b"G",
-                rdict,
-                page_nr,
-                page_obj_nr,
-                vis,
-            )
-            .map_err(|e| e.context("SMask G form"))?;
+            self.optimize_form(obj_nr, &q_name, rdict, page_nr, page_obj_nr, vis)
+                .map_err(|e| e.context("SMask G form"))?;
         }
 
         Ok(())
@@ -1293,7 +1332,7 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        q_name: &QName<'_>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         self.page_images(page_nr)?;
@@ -1301,7 +1340,7 @@ impl Optimizer<'_> {
         if self.peek_find(rdict, b"SMask") == Some(Peek::Dict)
             && let Some(Object::Dict(dict)) = self.find(rdict, b"SMask")
         {
-            self.optimize_smask_resources(&dict, vis, r_name_prefix, rdict, page_nr, page_obj_nr)
+            self.optimize_smask_resources(&dict, vis, Some(q_name), rdict, page_nr, page_obj_nr)
                 .map_err(|e| e.context("SMask"))?;
         }
         Ok(())
@@ -1313,7 +1352,7 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         let mark = vis.mark();
@@ -1330,15 +1369,17 @@ impl Optimizer<'_> {
             vis.push(ir)?;
 
             let obj_nr = ir.num;
-            let q_name = qualified_rname(r_name_prefix, &r_name);
+            let q_name = QName {
+                prefix,
+                name: &r_name,
+            };
 
             let state = self
                 .x
                 .dereference_dict_ref(ir)
                 .map_err(|e| {
                     e.context(format!(
-                        "ExtGState resource {} obj#{obj_nr}: dereference dict",
-                        lossy(&q_name)
+                        "ExtGState resource {q_name} obj#{obj_nr}: dereference dict"
                     ))
                 })?
                 .is_some();
@@ -1355,8 +1396,7 @@ impl Optimizer<'_> {
             )
             .map_err(|e| {
                 e.context(format!(
-                    "ExtGState resource {} obj#{obj_nr}: optimize resources",
-                    lossy(&q_name)
+                    "ExtGState resource {q_name} obj#{obj_nr}: optimize resources"
                 ))
             })?;
         }
@@ -1367,14 +1407,12 @@ impl Optimizer<'_> {
     // -----------------------------------------------------------------------------------------
     // XObjects
 
-    /// `optimizeXObjectResource`: the XObject `sd` (object `obj_nr`) that `r_name` refers to.
+    /// `optimizeXObjectResource`: the XObject `sd` (object `obj_nr`) that `q_name` refers to.
     fn optimize_xobject_resource(
         &mut self,
         sd: &StreamDict,
         rdict: &Loc,
-        r_name_prefix: &[u8],
-        r_name: &[u8],
-        q_name: &[u8],
+        q_name: &QName<'_>,
         obj_nr: i64,
         page_nr: i64,
         page_obj_nr: i64,
@@ -1383,12 +1421,7 @@ impl Optimizer<'_> {
         let (subtype, _) = self
             .x
             .dereference_name_entry(&sd.dict, b"Subtype")
-            .map_err(|e| {
-                e.context(format!(
-                    "XObject resource {} obj#{obj_nr}: Subtype",
-                    lossy(q_name)
-                ))
-            })?;
+            .map_err(|e| e.context(format!("XObject resource {q_name} obj#{obj_nr}: Subtype")))?;
         let subtype = match subtype {
             Some(s) if !s.is_empty() => s,
             // An unclassifiable XObject.
@@ -1396,13 +1429,8 @@ impl Optimizer<'_> {
         };
 
         if subtype == b"Image" {
-            self.optimize_xobject_image(sd, r_name_prefix, r_name, rdict, obj_nr, page_nr)
-                .map_err(|e| {
-                    e.context(format!(
-                        "XObject resource {} obj#{obj_nr}: image",
-                        lossy(q_name)
-                    ))
-                })?;
+            self.optimize_xobject_image(sd, q_name, rdict, obj_nr, page_nr)
+                .map_err(|e| e.context(format!("XObject resource {q_name} obj#{obj_nr}: image")))?;
         }
 
         if subtype == b"Form" {
@@ -1410,25 +1438,11 @@ impl Optimizer<'_> {
             self.delete_dict_entry_at(&Loc::indirect(obj_nr), b"PieceInfo")
                 .map_err(|e| {
                     e.context(format!(
-                        "XObject resource {} obj#{obj_nr}: delete PieceInfo",
-                        lossy(q_name)
+                        "XObject resource {q_name} obj#{obj_nr}: delete PieceInfo"
                     ))
                 })?;
-            self.optimize_form(
-                obj_nr,
-                r_name_prefix,
-                r_name,
-                rdict,
-                page_nr,
-                page_obj_nr,
-                vis,
-            )
-            .map_err(|e| {
-                e.context(format!(
-                    "XObject resource {} obj#{obj_nr}: form",
-                    lossy(q_name)
-                ))
-            })?;
+            self.optimize_form(obj_nr, q_name, rdict, page_nr, page_obj_nr, vis)
+                .map_err(|e| e.context(format!("XObject resource {q_name} obj#{obj_nr}: form")))?;
         }
 
         Ok(())
@@ -1440,7 +1454,7 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         self.page_images(page_nr)?;
@@ -1459,29 +1473,21 @@ impl Optimizer<'_> {
             vis.push(ir)?;
 
             let obj_nr = ir.num;
-            let q_name = qualified_rname(r_name_prefix, &r_name);
+            let q_name = QName {
+                prefix,
+                name: &r_name,
+            };
 
             let sd = self.x.dereference_xobject_dict(ir).map_err(|e| {
                 e.context(format!(
-                    "XObject resource {} obj#{obj_nr}: dereference XObject",
-                    lossy(&q_name)
+                    "XObject resource {q_name} obj#{obj_nr}: dereference XObject"
                 ))
             })?;
             let Some(sd) = sd else {
                 continue;
             };
 
-            self.optimize_xobject_resource(
-                &sd,
-                rdict,
-                r_name_prefix,
-                &r_name,
-                &q_name,
-                obj_nr,
-                page_nr,
-                page_obj_nr,
-                vis,
-            )?;
+            self.optimize_xobject_resource(&sd, rdict, &q_name, obj_nr, page_nr, page_obj_nr, vis)?;
         }
         vis.reset(mark);
         Ok(())
@@ -1496,7 +1502,7 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
     ) -> Result<(), Error> {
         let d = self
             .sub_dict(rdict, b"Font")
@@ -1506,7 +1512,7 @@ impl Optimizer<'_> {
                 "font resource dict is null for page {page_nr} pageObj {page_obj_nr}"
             )));
         };
-        self.optimize_font_resources_dict(&d, page_nr, r_name_prefix)
+        self.optimize_font_resources_dict(&d, page_nr, prefix)
             .map_err(|e| e.context("font resources: optimize dict"))
     }
 
@@ -1516,7 +1522,7 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         let d = self
@@ -1527,7 +1533,7 @@ impl Optimizer<'_> {
                 "xObject resource dict is null for page {page_nr} pageObj {page_obj_nr}"
             )));
         };
-        self.optimize_xobject_resources_dict(&d, page_nr, page_obj_nr, r_name_prefix, vis)
+        self.optimize_xobject_resources_dict(&d, page_nr, page_obj_nr, prefix, vis)
             .map_err(|e| e.context("XObject resources: optimize dict"))
     }
 
@@ -1537,7 +1543,7 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         let d = self
@@ -1551,7 +1557,7 @@ impl Optimizer<'_> {
                 _ => Error::Corrupt("resource dict is null".to_string()),
             });
         };
-        self.optimize_ext_g_state_resources_dict(&d, page_nr, page_obj_nr, r_name_prefix, vis)
+        self.optimize_ext_g_state_resources_dict(&d, page_nr, page_obj_nr, prefix, vis)
             .map_err(|e| e.context("ExtGState resources: optimize dict"))
     }
 
@@ -1562,7 +1568,7 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         self.check()?;
@@ -1571,7 +1577,7 @@ impl Optimizer<'_> {
             .x
             .check_recursion_depth("optimize resources", self.depth)
             .and_then(|()| {
-                self.optimize_resources_at_depth(rdict, page_nr, page_obj_nr, r_name_prefix, vis)
+                self.optimize_resources_at_depth(rdict, page_nr, page_obj_nr, prefix, vis)
             });
         self.depth = self.depth.saturating_sub(1);
         result
@@ -1582,24 +1588,24 @@ impl Optimizer<'_> {
         rdict: &Loc,
         page_nr: i64,
         page_obj_nr: i64,
-        r_name_prefix: &[u8],
+        prefix: Option<&QName<'_>>,
         vis: &mut Visited,
     ) -> Result<(), Error> {
         if self.peek_find(rdict, b"Font").is_some() {
             // Process the Font resource dict, get rid of redundant fonts.
-            self.process_font_resources(rdict, page_nr, page_obj_nr, r_name_prefix)
+            self.process_font_resources(rdict, page_nr, page_obj_nr, prefix)
                 .map_err(|e| e.context("Font"))?;
         }
 
         if self.peek_find(rdict, b"XObject").is_some() {
             // Process the XObject resource dict, get rid of redundant images.
-            self.process_xobject_resources(rdict, page_nr, page_obj_nr, r_name_prefix, vis)
+            self.process_xobject_resources(rdict, page_nr, page_obj_nr, prefix, vis)
                 .map_err(|e| e.context("XObject"))?;
         }
 
         if self.peek_find(rdict, b"ExtGState").is_some() {
             // An ExtGState resource dict may contain binary content in the entries SMask, HT.
-            self.process_ext_g_state_resources(rdict, page_nr, page_obj_nr, r_name_prefix, vis)
+            self.process_ext_g_state_resources(rdict, page_nr, page_obj_nr, prefix, vis)
                 .map_err(|e| e.context("ExtGState"))?;
         }
         Ok(())
@@ -1630,7 +1636,7 @@ impl Optimizer<'_> {
         if let Some(d) = d {
             // Optimize image and font resources.
             let mut vis = Visited::new(self.x.mem());
-            self.optimize_resources(&d, page_nr, page_obj_nr, b"", &mut vis)
+            self.optimize_resources(&d, page_nr, page_obj_nr, None, &mut vis)
                 .map_err(|e| {
                     e.context(format!(
                         "page {logical} obj#{page_obj_nr}: optimize resources"
@@ -1757,7 +1763,7 @@ impl Optimizer<'_> {
                 objects: &mut self.o.duplicate_font_objs,
                 cancel: self.cancel,
             }
-            .traverse(&Object::Dict(font_dict), 0)
+            .walk(&Object::Dict(font_dict), 0)
             .map_err(|e| e.context(format!("duplicate font obj#{i}: traverse object graph")))?;
         }
 
@@ -1783,7 +1789,7 @@ impl Optimizer<'_> {
                 objects: &mut self.o.duplicate_image_objs,
                 cancel: self.cancel,
             }
-            .traverse(&Object::Stream(Box::new(image_dict)), 0)
+            .walk(&Object::Stream(Box::new(image_dict)), 0)
             .map_err(|e| e.context(format!("duplicate image obj#{i}: traverse object graph")))?;
         }
         Ok(())
@@ -1895,7 +1901,13 @@ impl DuplicateTraversal<'_> {
         check(self.cancel)?;
         match value {
             Object::Ref(r) => self.traverse_indirect(*r, depth),
-            Object::Dict(_) | Object::Stream(_) | Object::Array(_) => self.walk(value, depth),
+            Object::Dict(_) | Object::Stream(_) | Object::Array(_) => {
+                // Direct nesting is native recursion too.
+                let depth = depth.saturating_add(1);
+                self.x
+                    .check_recursion_depth("duplicate object graph", depth)?;
+                self.walk(value, depth)
+            }
             _ => Ok(()),
         }
     }

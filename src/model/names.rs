@@ -14,6 +14,7 @@
 //! * Go's `Node.D` shares its map with the table object, so writes through one show in the
 //!   other. Here [`Node::d`] is a copy. [`XRefTable::bind_name_trees`] updates the copy and then
 //!   stores it in the `/Names` dictionary of the catalog, which is what Go's shared map gives.
+//! * `AppendToNames` is not here: the validator has the key as text and as bytes when it adds an entry.
 //! * Go walks the tree with an explicit stack. Here it is a recursion, bounded by the configured
 //!   recursion depth (the validator enforces the same bound when it builds the tree).
 
@@ -21,8 +22,6 @@ use super::deref::type_name;
 use super::xref::{ENTRY_BYTES, XRefTable};
 use crate::error::{Error, Sentinel};
 use crate::object::array::new_hex_literal_array;
-use crate::object::string::{hex_decode, unescape};
-use crate::object::text::string_or_hex_literal;
 use crate::object::{Dict, Object, dict_copy_bytes};
 
 /// The heap of a hex string object of `n` bytes in an array: its slot and its digits.
@@ -64,21 +63,6 @@ pub struct Node {
     pub d: Option<Dict>,
 }
 
-/// `nameTreeEntry`: the PDF string bytes of the key `k` that sits at `index` of the `/Names`
-/// array of `d`, if that element is the string `k`.
-fn raw_key(k: &str, d: Option<&Dict>, index: usize) -> Option<Vec<u8>> {
-    let o = d?.array_entry(b"Names")?.get(index)?;
-    let text = string_or_hex_literal(o).ok()?;
-    if text != k {
-        return None;
-    }
-    match o {
-        Object::String(s) => Some(unescape(s)),
-        Object::Hex(h) => hex_decode(h).ok(),
-        _ => None,
-    }
-}
-
 impl Node {
     /// A node for the dictionary `d`.
     pub fn new(d: Dict) -> Node {
@@ -91,17 +75,6 @@ impl Node {
     /// `leaf`.
     pub fn leaf(&self) -> bool {
         self.kids.is_empty()
-    }
-
-    /// `AppendToNames`: adds an entry to a leaf node, for internalising a name tree. The PDF bytes
-    /// of the key are taken from the `/Names` array of the node's dictionary.
-    pub fn append_to_names(&mut self, k: &str, v: Object) {
-        let raw = raw_key(k, self.d.as_ref(), self.names.len().saturating_mul(2));
-        self.names.push(NameEntry {
-            k: k.to_string(),
-            v,
-            raw,
-        });
     }
 
     /// `rawLimits`: the first key of the first leaf and the last key of the last leaf, as PDF
@@ -474,21 +447,5 @@ mod tests {
             ..Node::default()
         };
         assert_eq!(p.raw_limits(), (b"a".to_vec(), b"z".to_vec()));
-    }
-
-    #[test]
-    fn append_to_names_keeps_the_pdf_bytes_of_the_key() {
-        let mut d = Dict::default();
-        d.set(
-            b"Names",
-            Object::Array(vec![Object::Hex(b"4142".to_vec()), Object::Null]),
-        );
-        let mut n = Node::new(d);
-        n.append_to_names("AB", Object::Integer(1));
-        assert_eq!(n.names[0].raw.as_deref(), Some(b"AB".as_slice()));
-        // The second key has no element in the array: no raw bytes.
-        n.append_to_names("C", Object::Integer(2));
-        assert!(n.names[1].raw.is_none());
-        assert_eq!(n.names[1].key(), b"C");
     }
 }

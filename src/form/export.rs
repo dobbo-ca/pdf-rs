@@ -85,7 +85,7 @@ pub(super) fn extract_radio_button_group_options(
     cx: &Cx<'_>,
     d: &Dict,
 ) -> Result<(Vec<String>, bool), Error> {
-    let mut opts = parse_options(x, d)?;
+    let mut opts = parse_options(x, cx, d)?;
     if !opts.is_empty() {
         return Ok((opts, true));
     }
@@ -230,6 +230,7 @@ fn trimmed_entry(x: &mut XRefTable, d: &Dict, key: &[u8]) -> Result<Option<Strin
 /// `extractComboBox`.
 pub(super) fn extract_combo_box(
     x: &mut XRefTable,
+    cx: &Cx<'_>,
     page: i64,
     d: &Dict,
     id: &str,
@@ -247,7 +248,7 @@ pub(super) fn extract_combo_box(
     };
     cb.default = trimmed_entry(x, d, b"DV")?.unwrap_or_default();
     cb.value = trimmed_entry(x, d, b"V")?.unwrap_or_default();
-    cb.options = parse_options(x, d)?;
+    cb.options = parse_options(x, cx, d)?;
     Ok(cb)
 }
 
@@ -369,6 +370,7 @@ fn extract_text_field(
 /// `extractListBox`.
 fn extract_list_box(
     x: &mut XRefTable,
+    cx: &Cx<'_>,
     page: i64,
     d: &Dict,
     id: &str,
@@ -388,13 +390,13 @@ fn extract_list_box(
     };
 
     if multi {
-        lb.defaults = parse_string_literal_array(x, d, b"DV")?;
-        lb.values = parse_string_literal_array(x, d, b"V")?;
+        lb.defaults = parse_string_literal_array(x, cx, d, b"DV")?;
+        lb.values = parse_string_literal_array(x, cx, d, b"V")?;
     } else {
         lb.defaults = trimmed_entry(x, d, b"DV")?.into_iter().collect();
         lb.values = trimmed_entry(x, d, b"V")?.into_iter().collect();
     }
-    lb.options = parse_options(x, d)?;
+    lb.options = parse_options(x, cx, d)?;
     Ok(lb)
 }
 
@@ -545,7 +547,7 @@ pub(super) fn export_ch(
             return Ok(());
         }
 
-        let cb = extract_combo_box(x, page, d, id, name, alt_name, locked)?;
+        let cb = extract_combo_box(x, cx, page, d, id, name, alt_name, locked)?;
         let strs = text_bytes(&[&cb.id, &cb.name, &cb.alt_name, &cb.default, &cb.value]);
         cx.charge(size_of::<ComboBox>() as u64 + strs + list_bytes(&cb.options))?;
         form.combo_boxes.push(cb);
@@ -564,7 +566,7 @@ pub(super) fn export_ch(
     }
 
     let multi = ff.is_some_and(|f| f & flags::MULTISELECT != 0);
-    let lb = extract_list_box(x, page, d, id, name, alt_name, locked, multi)?;
+    let lb = extract_list_box(x, cx, page, d, id, name, alt_name, locked, multi)?;
     let strs = text_bytes(&[&lb.id, &lb.name, &lb.alt_name]);
     let lists = list_bytes(&lb.options) + list_bytes(&lb.defaults) + list_bytes(&lb.values);
     cx.charge(size_of::<ListBox>() as u64 + strs + lists)?;

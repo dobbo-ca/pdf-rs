@@ -101,13 +101,48 @@ use self::object::{
 };
 use self::state::{PassState, RenditionPageIndex};
 use self::viewer_prefs::validate_viewer_preferences;
-use crate::error::Error;
+use crate::error::{Error, Sentinel};
 use crate::ledger::Held;
 use crate::model::deref::type_name;
 use crate::model::equal::equal_objects;
 use crate::model::{Context, Version, XRefTable};
 use crate::object::{Dict, Object, dict_copy_bytes};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The stack that the recursions of all validators may use together, in bytes by [`level_stack`].
+/// Each family has its own depth limit ([`XRefTable::check_recursion_depth`]), but one family can
+/// nest in another (a page tree, its resources, a pattern in them, its resources), so the sum needs a
+/// limit too: a thread has a 2 MiB stack by default. All families that can nest in each other fit
+/// in it at the default depth limit (100). The rest of the 2 MiB is for what runs below the deepest
+/// level, such as the parse of an object from an object stream at the depth ceiling (about 250 KiB).
+const MAX_NESTED_STACK: usize = 1568 << 10;
+
+/// The stack between two levels of the recursion `name`: the most measured on x86_64 at `opt-level`
+/// 1, rounded up. It is a constant, so a file gives the same result on every platform.
+fn level_stack(name: &str) -> usize {
+    match name {
+        "resource graph" => 3840,
+        "page tree" => 2304,
+        "MediaClip chain" | "Pattern graph" | "structure tree" => 1280,
+        _ if name.starts_with("name tree") => 1792,
+        _ => 1024,
+    }
+}
+
+/// One open level of [`Validator::enter_level`]; it is closed when this value is dropped.
+#[must_use]
+pub struct Level {
+    open: Rc<Cell<usize>>,
+    stack: usize,
+}
+
+impl Drop for Level {
+    fn drop(&mut self) {
+        self.open.set(self.open.get().saturating_sub(self.stack));
+    }
+}
 
 /// Go's `context.Context` for one validation pass, and the table it validates.
 pub struct Validator<'a> {
@@ -116,6 +151,8 @@ pub struct Validator<'a> {
     pub st: PassState,
     /// The charge of what the pass keeps until it ends (the rendition page caches).
     pub held: Held,
+    /// The stack of the open levels ([`Validator::enter_level`]).
+    levels: Rc<Cell<usize>>,
 }
 
 impl<'a> Validator<'a> {
@@ -126,6 +163,7 @@ impl<'a> Validator<'a> {
             cancel,
             st: PassState::default(),
             held,
+            levels: Rc::default(),
         }
     }
 
@@ -134,11 +172,46 @@ impl<'a> Validator<'a> {
     /// # Errors
     /// [`Error::Cancelled`] once the cancel flag is set.
     pub fn check(&self) -> Result<(), Error> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        Ok(())
+        check_cancel(self.cancel)
     }
+
+    /// `CheckRecursionDepth` for the recursion `name` at `depth`, and the limit for the levels that
+    /// all recursions have open together. The level is open until the returned value is dropped.
+    ///
+    /// # Errors
+    /// [`Sentinel::MaxRecursionDepth`].
+    pub fn enter_level(&self, name: &str, depth: u64) -> Result<Level, Error> {
+        self.x.check_recursion_depth(name, depth)?;
+        let stack = level_stack(name);
+        let open = self.levels.get().saturating_add(stack);
+        if open > MAX_NESTED_STACK {
+            return Err(
+                Error::Sentinel(Sentinel::MaxRecursionDepth).context(format!(
+                    "{name}: max recursion depth exceeded ({} KiB of nested levels, limit {} KiB)",
+                    open >> 10,
+                    MAX_NESTED_STACK >> 10
+                )),
+            );
+        }
+        self.levels.set(open);
+        Ok(Level {
+            open: Rc::clone(&self.levels),
+            stack,
+        })
+    }
+}
+
+/// `contextutil.Check(c)`, for a validator that has the table only. A loop calls it for each
+/// element that it copies or validates as an object of its own: one array can name a large object
+/// millions of times.
+///
+/// # Errors
+/// [`Error::Cancelled`] once the cancel flag is set.
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
 }
 
 fn lossy(b: &[u8]) -> String {
@@ -210,7 +283,7 @@ fn validate_document_info_before_root(
     if !metadata_authoritative {
         return Ok(false);
     }
-    validate_document_info_object(v.x).map_err(|e| e.context("document info"))?;
+    validate_document_info_object(v.x, v.cancel).map_err(|e| e.context("document info"))?;
     Ok(true)
 }
 
@@ -222,7 +295,7 @@ fn validate_document_info_after_root(
     if metadata_authoritative {
         return Ok(());
     }
-    validate_document_info_object(v.x).map_err(|e| e.context("document info"))
+    validate_document_info_object(v.x, v.cancel).map_err(|e| e.context("document info"))
 }
 
 /// `fixInfoDict`: an info reference that points to the metadata stream is cleared.
@@ -407,7 +480,7 @@ fn validate_page_labels(
     };
     let indirect = matches!(o, Object::Ref(_));
     let r = validate_page_labels_tree(v, &o, since);
-    if !indirect && r.is_err() && !v.cancel.load(Ordering::Relaxed) {
+    if !indirect && r.as_ref().is_err_and(|e| !e.is_fatal()) {
         return Ok(());
     }
     r
@@ -462,6 +535,7 @@ fn validate_names(
     let mut d1 = Dict::default();
 
     for (tree_key, value) in d.iter() {
+        v.check()?;
         let tree_name = lossy(tree_key);
 
         // Relaxed: an unknown name is skipped.
@@ -479,8 +553,7 @@ fn validate_names(
             continue;
         }
 
-        let (_, _, tree) =
-            name_tree::validate_name_tree(v, &tree_name, &tree_dict, true, Some(value))?;
+        let tree = name_tree::validate_name_tree(v, &tree_name, &tree_dict, true, Some(value))?;
 
         if let Some(tree) = tree
             && !tree.kmin.is_empty()
@@ -518,6 +591,7 @@ fn validate_named_destinations(
     };
 
     for (key, o) in dests.iter() {
+        v.check()?;
         destination::validate_destination(v.x, o, false)
             .map_err(|e| e.context(format!("named destination {}", lossy(key))))?;
     }
@@ -691,8 +765,13 @@ fn validate_lang(
 }
 
 /// `validateCaptureCommandDictArray`.
-fn validate_capture_command_dict_array(x: &mut XRefTable, a: &[Object]) -> Result<(), Error> {
+fn validate_capture_command_dict_array(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    a: &[Object],
+) -> Result<(), Error> {
     for (i, o) in a.iter().enumerate() {
+        check_cancel(cancel)?;
         let d = x
             .dereference_dict(o)
             .map_err(|e| {
@@ -716,7 +795,11 @@ fn validate_capture_command_dict_array(x: &mut XRefTable, a: &[Object]) -> Resul
 }
 
 /// `validateWebCaptureInfoDict`.
-fn validate_web_capture_info_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_web_capture_info_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     let dict_name = "webCaptureInfoDict";
 
     // V, required, since V1.3, number
@@ -728,7 +811,7 @@ fn validate_web_capture_info_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Err
         .map_err(|e| e.context(format!("{dict_name}.C")))?;
 
     match a {
-        Some(a) => validate_capture_command_dict_array(x, &a),
+        Some(a) => validate_capture_command_dict_array(x, cancel, &a),
         None => Ok(()),
     }
 }
@@ -747,7 +830,7 @@ fn validate_spider_info(
     else {
         return Ok(());
     };
-    validate_web_capture_info_dict(v.x, &d).map_err(context)
+    validate_web_capture_info_dict(v.x, v.cancel, &d).map_err(context)
 }
 
 /// `validateOutputIntentDict`: relaxed validation does not require `S` and
@@ -818,6 +901,7 @@ fn validate_output_intents(
     };
 
     for (i, o) in a.iter().enumerate() {
+        check_cancel(v.cancel)?;
         let d = x
             .dereference_dict(o)
             .map_err(|e| {
@@ -846,10 +930,11 @@ fn validate_output_intents(
 ///
 /// # Errors
 /// [`Error::Validation`] for an entry that is not valid, and the errors of the dereference.
-pub fn validate_piece_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+pub fn validate_piece_dict(x: &mut XRefTable, cancel: &AtomicBool, d: &Dict) -> Result<(), Error> {
     let dict_name = "pieceDict";
 
     for (name, o) in d.iter() {
+        check_cancel(cancel)?;
         let context = || object_context(&format!("{dict_name}.{}", lossy(name)), Some(o));
         let d1 = x
             .dereference_dict(o)
@@ -876,6 +961,7 @@ pub fn validate_piece_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 /// As [`validate_piece_dict`].
 pub fn validate_piece_info(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -890,7 +976,7 @@ pub fn validate_piece_info(
         return Ok(false);
     };
 
-    validate_piece_dict(x, &piece_dict).map_err(context)?;
+    validate_piece_dict(x, cancel, &piece_dict).map_err(context)?;
     Ok(true)
 }
 
@@ -1012,6 +1098,7 @@ fn validate_requirements(
     };
 
     for (i, o) in a.iter().enumerate() {
+        check_cancel(v.cancel)?;
         let d = x
             .dereference_dict(o)
             .map_err(|e| {
@@ -1096,8 +1183,13 @@ fn validate_collection_field_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Err
 }
 
 /// `validateCollectionSchemaDict`: the entries in key order.
-fn validate_collection_schema_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_collection_schema_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+) -> Result<(), Error> {
     for (k, v) in d.iter() {
+        check_cancel(cancel)?;
         let context = || object_context(&format!("Collection.Schema.{}", lossy(k)), Some(v));
 
         if k.as_slice() == b"Type" {
@@ -1148,6 +1240,7 @@ fn validate_collection(
     required: bool,
     since: Version,
 ) -> Result<(), Error> {
+    let cancel = v.cancel;
     let x = &mut *v.x;
     let raw = root.find(b"Collection").cloned();
     let context = dict_entry_context("rootDict", "Collection", raw.as_ref());
@@ -1175,7 +1268,7 @@ fn validate_collection(
     let d1 = validate_dict_entry(x, &d, dict_name, "Schema", OPTIONAL, since, None)
         .map_err(|e| fail(e, "Schema"))?;
     if let Some(d1) = d1 {
-        validate_collection_schema_dict(x, &d1).map_err(|e| fail(e, "Schema"))?;
+        validate_collection_schema_dict(x, cancel, &d1).map_err(|e| fail(e, "Schema"))?;
     }
 
     // D, optional string
@@ -1392,7 +1485,7 @@ fn validate_root_object(v: &mut Validator<'_>, root: &mut Dict) -> Result<(), Er
     // Validate form fields against page annotations.
     v.check()?;
     if v.x.form.is_some() {
-        form::validate_form_fields_against_page_annotations(v.x)
+        form::validate_form_fields_against_page_annotations(v)
             .map_err(|e| e.context("form fields/page annotations"))?;
         // Go's `XRefTable.Form` is the catalog's `AcroForm` map: the repaired fields go there.
         form::sync_acro_form(v.x, root);
@@ -1882,5 +1975,36 @@ mod tests {
             run(Version::V17, &spider, validate_spider_info, Version::V13),
             Ok(())
         );
+    }
+
+    /// The validators that have the table only see the cancel flag too, before the first element.
+    #[test]
+    fn a_loop_over_entries_can_be_cancelled() {
+        let cancel = AtomicBool::new(true);
+        let mut x = table(Version::V17);
+        let d = dict(&[("k", Object::Null)]);
+        let a = [Object::Null, Object::Null];
+        for r in [
+            validate_collection_schema_dict(&mut x, &cancel, &d),
+            validate_capture_command_dict_array(&mut x, &cancel, &a),
+            validate_piece_dict(&mut x, &cancel, &d),
+        ] {
+            assert_eq!(r, Err(Error::Cancelled));
+        }
+    }
+
+    /// Each family may be at its own limit, all of them together may not go over the total.
+    #[test]
+    fn open_levels_are_limited_over_all_recursions() {
+        let mut x = table(Version::V17);
+        let cancel = AtomicBool::new(false);
+        let v = Validator::new(&mut x, &cancel);
+        let open: Vec<_> = (0..MAX_NESTED_STACK / level_stack("a"))
+            .map(|_| v.enter_level("a", 0).unwrap())
+            .collect();
+        let e = v.enter_level("b", 0).err().unwrap();
+        assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
+        drop(open);
+        assert!(v.enter_level("b", 0).is_ok());
     }
 }

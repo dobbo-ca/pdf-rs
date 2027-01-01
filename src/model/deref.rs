@@ -28,7 +28,9 @@ use crate::config::{DEFAULT_MAX_RECURSION_DEPTH, MAX_RECURSION_DEPTH_CEILING};
 use crate::error::{Error, Sentinel};
 use crate::ledger::Bytes;
 use crate::object::string::{hex_decode, unescape};
-use crate::object::text::{hex_literal_to_string, string_literal_to_string};
+use crate::object::text::{
+    hex_literal_to_string, string_literal_to_string, string_or_hex_literal_charged,
+};
 use crate::object::write::Capped;
 use crate::object::{Array, Dict, Object, Ref, StreamDict};
 use crate::parse::{ParseCtx, parse_object_with_policy};
@@ -659,11 +661,11 @@ impl XRefTable {
         since: Version,
         validate: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<String, Error> {
+        let mem = self.mem().clone();
         let s = match self.dereference(o)? {
             Object::Null => return Ok(String::new()),
             // Ensure UTF16 correctness.
-            Object::String(s) => string_literal_to_string(s)?,
-            Object::Hex(h) => hex_literal_to_string(h)?,
+            s @ (Object::String(_) | Object::Hex(_)) => string_or_hex_literal_charged(&mem, s)?,
             _ => {
                 return Err(Error::Corrupt(format!("wrong type {}", type_name(o))));
             }

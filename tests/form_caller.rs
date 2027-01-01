@@ -12,7 +12,9 @@ use pdf::form::{self, Form};
 use pdf::model::Context;
 use pdf::object::{Dict, Object};
 use pdf::{Cmd, Config, WriteEnv, api};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 /// A text field `name`, merged with its widget.
 const TEXT: &str =
@@ -235,4 +237,88 @@ fn each_step_stops_at_a_cancelled_flag() {
     assert!(cancelled(form::fill_form(&mut ctx, &f, &env, &set).err()));
     assert!(cancelled(api::validate_context(&mut ctx, &set).err()));
     assert!(cancelled(api::write_context(&mut ctx, &env, &set).err()));
+}
+
+/// Runs `call` on a thread, sets its cancel flag after `delay`, and returns whether the call then
+/// ends within 5 seconds, done or cancelled.
+fn stops_after_cancel(
+    delay: Duration,
+    call: impl FnOnce(&AtomicBool) -> Result<(), Error> + Send + 'static,
+) -> bool {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (done, wait) = mpsc::channel();
+    let flag = cancel.clone();
+    std::thread::spawn(move || done.send(call(&flag)).ok());
+    std::thread::sleep(delay);
+    cancel.store(true, Ordering::Relaxed);
+    match wait.recv_timeout(Duration::from_secs(5)) {
+        Ok(Err(e)) => {
+            assert!(matches!(e.root(), Error::Cancelled), "{e}");
+            true
+        }
+        r => r.is_ok(),
+    }
+}
+
+/// 20,000 options that all refer to one blank string of 1 MiB: the cancel flag stops the export
+/// and the fill between two options.
+#[test]
+fn options_that_share_a_long_string_stop_at_the_cancel_flag() {
+    let combo = "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (cb) /Opt 5 0 R \
+                 /Rect [0 0 100 20] /P 3 0 R >>";
+    let rest = [
+        combo.to_string(),
+        format!("[{}]", "6 0 R ".repeat(20_000)),
+        format!("({})", " ".repeat(1 << 20)),
+    ];
+    let data = doc("/AcroForm << /Fields [4 0 R] >>", "4 0 R", &rest);
+    let read = || {
+        let never = AtomicBool::new(false);
+        api::read_validate_and_optimize(&data, &config(), &never).unwrap()
+    };
+    let delay = Duration::from_millis(100);
+
+    let mut ctx = read();
+    let export = stops_after_cancel(delay, move |cancel| {
+        form::export_form(&mut ctx.xref, "", &WriteEnv::parity(), cancel).map(drop)
+    });
+    let mut ctx = read();
+    let fill = stops_after_cancel(delay, move |cancel| {
+        form::fill_form(&mut ctx, &Form::default(), &WriteEnv::parity(), cancel).map(drop)
+    });
+    assert!(export && fill, "export: {export}, fill: {fill}");
+}
+
+/// A fill with the values of the export leaves a radio button group as it is, also if the name of
+/// its state is not UTF-8 (`M\xe4nnlich` in PDFDocEncoding) or an earlier kid has the same text.
+#[test]
+fn an_unchanged_radio_button_keeps_its_state() {
+    for (other, state, want) in [
+        ("Frau", "Mann", b"Mann".as_slice()),
+        ("Frau", "M#e4nnlich", b"M\xe4nnlich"),
+        ("A#e4", "A#e5", b"A\xe5"),
+    ] {
+        let kid = |on: &str, selected: &str| {
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /{selected} \
+                 /Rect [0 0 20 20] /P 3 0 R /AP << /N << /{on} 7 0 R /Off 7 0 R >> >> >>"
+            )
+        };
+        let x_object = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\n\
+                        stream\n\nendstream";
+        let rest = [
+            format!("<< /FT /Btn /Ff 32768 /T (rg) /V /{state} /Kids [5 0 R 6 0 R] >>"),
+            kid(other, "Off"),
+            kid(state, state),
+            x_object.to_string(),
+        ];
+        let data = doc("/AcroForm << /Fields [4 0 R] >>", "5 0 R 6 0 R", &rest);
+        let mut ctx = fill(&data, |_| {}).unwrap();
+
+        let d = first_field(&mut ctx);
+        let kid = d.array_entry(b"Kids").unwrap()[1].clone();
+        let kid = ctx.xref.dereference_dict(&kid).unwrap().unwrap();
+        let (v, selected) = (d.name_entry(b"V"), kid.name_entry(b"AS"));
+        assert_eq!((v, selected), (Some(want), Some(want)), "{state}");
+    }
 }
