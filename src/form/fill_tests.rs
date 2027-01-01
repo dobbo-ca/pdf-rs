@@ -25,7 +25,9 @@ use crate::model::{Context, Entry, Version, XRefTable};
 use crate::object::string::encode_name;
 use crate::object::{Dict, Object, Ref};
 use crate::write::RedundantObjs;
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// A context around the table `x`.
 fn context(x: XRefTable) -> Context {
@@ -159,6 +161,8 @@ fn check_box_as_names_errors() {
 #[test]
 fn check_box_with_kid_widget_uses_widget_ap() {
     let mut x = XRefTable::new(Config::default());
+    let cancel = AtomicBool::new(false);
+    let cx = Cx::new(x.mem(), &cancel);
     let kid = dict(&[("AS", Object::name("Off")), ("AP", ap(&["Off", "Checked"]))]);
     put(&mut x, 1, kid);
     let mut field = dict(&[("V", Object::name("Off")), ("Kids", refs(&[1]))]);
@@ -169,7 +173,10 @@ fn check_box_with_kid_widget_uses_widget_ap() {
             ..Form::default()
         };
         let mut ok = false;
-        fill_check_box(&mut x, &form, &mut field, "agree", "agree", false, &mut ok).unwrap();
+        fill_check_box(
+            &mut x, &cx, &form, &mut field, "agree", "agree", false, &mut ok,
+        )
+        .unwrap();
         assert!(ok, "{want}");
         assert_eq!(field.name_entry(b"V"), Some(want.as_bytes()));
         assert_eq!(name_of(&mut x, 1, b"AS"), Some(want.as_bytes().to_vec()));
@@ -194,6 +201,8 @@ fn radio_button_group_preserves_state_names() {
 
     for (requested, states, opts, want, want_pdf) in cases {
         let mut x = XRefTable::new(Config::default());
+        let cancel = AtomicBool::new(false);
+        let cx = Cx::new(x.mem(), &cancel);
         let kids: Vec<Object> = states
             .iter()
             .map(|s| Object::Dict(dict(&[("AP", ap(&["Off", *s]))])))
@@ -206,8 +215,10 @@ fn radio_button_group_preserves_state_names() {
         let opts: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
 
         let mut ok = false;
-        fill_radio_button_group(&mut x, &form, &mut field, "1", "1", &opts, false, &mut ok)
-            .unwrap();
+        fill_radio_button_group(
+            &mut x, &cx, &form, &mut field, "1", "1", &opts, false, &mut ok,
+        )
+        .unwrap();
         assert!(ok, "{requested}");
 
         let v = field.name_entry(b"V").unwrap().to_vec();
@@ -236,23 +247,40 @@ fn fill_radio_buttons_adds_child_index_and_phase() {
     ];
     for (kid, want) in cases {
         let mut x = XRefTable::new(Config::default());
+        let cancel = AtomicBool::new(false);
+        let cx = Cx::new(x.mem(), &cancel);
         let mut d = dict(&[("Kids", Object::Array(vec![valid.clone(), kid]))]);
-        let e = fill_radio_buttons(&mut x, &mut d, b"Yes").unwrap_err();
+        let e = fill_radio_buttons(&mut x, &cx, &mut d, b"Yes").unwrap_err();
         assert!(e.to_string().contains(want), "{want}: {e}");
     }
+}
+
+/// The last walk over the kids of a radio button group checks the cancel flag too.
+#[test]
+fn fill_radio_buttons_stops_at_the_cancel_flag() {
+    let mut x = XRefTable::new(Config::default());
+    let cancel = AtomicBool::new(true);
+    let cx = Cx::new(x.mem(), &cancel);
+    let kid = Object::Dict(dict(&[("AP", ap(&["Yes"]))]));
+    let mut d = dict(&[("Kids", Object::Array(vec![kid]))]);
+    let e = fill_radio_buttons(&mut x, &cx, &mut d, b"Yes").unwrap_err();
+    assert_eq!(e.root(), &Error::Cancelled);
 }
 
 /// `TestChildWidgetHelpersAddKidDereferenceContext` (the check box case): the kid is named once.
 #[test]
 fn check_box_kid_dereference_context() {
     let mut x = XRefTable::new(Config::default());
+    let cancel = AtomicBool::new(false);
+    let cx = Cx::new(x.mem(), &cancel);
     let kids = Object::Array(vec![Object::Integer(1)]);
     let mut d = dict(&[("V", Object::name("Off")), ("Kids", kids)]);
     let form = Form {
         check_boxes: vec![check_box("7", true, false)],
         ..Form::default()
     };
-    let e = fill_check_box(&mut x, &form, &mut d, "7", "field", false, &mut false).unwrap_err();
+    let e =
+        fill_check_box(&mut x, &cx, &form, &mut d, "7", "field", false, &mut false).unwrap_err();
     assert!(e.to_string().contains("kid 1: dereference"), "{e}");
     assert_eq!(e.to_string().matches("kid 1").count(), 1, "{e}");
 }
@@ -262,16 +290,20 @@ fn check_box_kid_dereference_context() {
 #[test]
 fn check_box_error_contexts() {
     let mut x = XRefTable::new(Config::default());
+    let cancel = AtomicBool::new(false);
+    let cx = Cx::new(x.mem(), &cancel);
     let form = Form {
         check_boxes: vec![check_box("7", true, false)],
         ..Form::default()
     };
     let mut d = dict(&[("V", Object::name("Off")), ("AS", Object::name("Off"))]);
-    let e = fill_check_box(&mut x, &form, &mut d, "7", "field", false, &mut false).unwrap_err();
+    let e =
+        fill_check_box(&mut x, &cx, &form, &mut d, "7", "field", false, &mut false).unwrap_err();
     assert_eq!(e.to_string().matches("appearance:").count(), 1, "{e}");
 
     let mut d = dict(&[("V", Object::Integer(1))]);
-    let e = fill_check_box(&mut x, &form, &mut d, "7", "field", false, &mut false).unwrap_err();
+    let e =
+        fill_check_box(&mut x, &cx, &form, &mut d, "7", "field", false, &mut false).unwrap_err();
     assert!(e.to_string().contains("checkbox 7: "), "{e}");
     assert!(e.to_string().contains("expected name"), "{e}");
 }
@@ -1041,10 +1073,112 @@ fn choice_selection_indices() {
     for (multi, values, want) in cases {
         let mut x = XRefTable::new(Config::default());
         let mut d = dict(&[("Opt", opt.clone())]);
-        let opts = parse_choice_options(&mut x, &d).unwrap();
         let cx = Cx::new(x.mem(), &cancel);
+        let opts = parse_choice_options(&mut x, &cx, &d).unwrap();
         let values: Vec<String> = values.iter().map(ToString::to_string).collect();
         let ind = update_list_box_values(&cx, multi, &mut d, &opts, &values).unwrap();
         assert_eq!(ind, want, "{values:?}");
     }
+}
+
+/// The kids of a button field share one dictionary of appearance states (their number times its
+/// size is the work): the cancel flag stops the fill between two kids.
+#[test]
+fn fill_of_many_kids_stops_at_the_cancel_flag() {
+    const N: i64 = 10_000;
+    let states: Vec<String> = (0..N).map(|i| format!("s{i}")).collect();
+    let states: Vec<&str> = states.iter().map(String::as_str).collect();
+    let Object::Dict(shared) = ap(&states) else {
+        panic!("no appearance dictionary");
+    };
+    let kids: Vec<i64> = (100..100 + N).collect();
+    for (ff, form) in [
+        (
+            flags::RADIO,
+            Form {
+                radio_button_groups: vec![radio("20", "none")],
+                ..Form::default()
+            },
+        ),
+        (
+            0,
+            Form {
+                check_boxes: vec![check_box("20", true, false)],
+                ..Form::default()
+            },
+        ),
+    ] {
+        let mut x = table(&[20], &[&[100]]);
+        let field = dict(&[
+            ("FT", Object::name("Btn")),
+            ("T", Object::string("rg")),
+            ("Ff", Object::Integer(ff)),
+            ("Kids", refs(&kids)),
+        ]);
+        put(&mut x, 20, field);
+        put(&mut x, 21, shared.dict_entry(b"N").unwrap().clone());
+        for &num in &kids {
+            let kid = dict(&[
+                ("Parent", Object::Ref(r(20))),
+                ("AS", Object::name("Off")),
+                ("AP", Object::Dict(dict(&[("N", Object::Ref(r(21)))]))),
+            ]);
+            put(&mut x, num, kid);
+        }
+        set_widgets(&mut x, 1, &[100]);
+        let mut ctx = context(x);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (done, wait) = std::sync::mpsc::channel();
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            let result = fill_form(&mut ctx, &form, &WriteEnv::parity(), &flag);
+            done.send(result.map_err(|e| e.root().clone())).ok()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        cancel.store(true, Ordering::Relaxed);
+        let result = wait.recv_timeout(Duration::from_secs(2));
+        assert_eq!(result, Ok(Err(Error::Cancelled)), "Ff {ff}");
+    }
+}
+
+/// A state name that is not UTF-8 is chosen by the text that the export gives for it.
+#[test]
+fn a_state_that_is_not_utf8_is_chosen_by_its_exported_text() {
+    let mut x = XRefTable::new(Config::default());
+    let cancel = AtomicBool::new(false);
+    let cx = Cx::new(x.mem(), &cancel);
+    let kid = |state: &[u8]| {
+        let mut n = Dict::default();
+        n.set(state, Object::Integer(1));
+        let ap = dict(&[("N", Object::Dict(n))]);
+        Object::Dict(dict(&[("AP", Object::Dict(ap))]))
+    };
+    let kids = Object::Array(vec![kid(b"Frau"), kid(b"M\xe4nnlich")]);
+    let mut field = dict(&[("V", Object::name("Frau")), ("Kids", kids)]);
+    let form = Form {
+        radio_button_groups: vec![radio("1", "M\u{fffd}nnlich")],
+        ..Form::default()
+    };
+    let mut ok = false;
+    fill_radio_button_group(
+        &mut x,
+        &cx,
+        &form,
+        &mut field,
+        "1",
+        "1",
+        &[],
+        false,
+        &mut ok,
+    )
+    .unwrap();
+    assert_eq!(field.name_entry(b"V"), Some(b"M\xe4nnlich".as_slice()));
+    let selected: Vec<_> = (0..2)
+        .map(|i| match &field.array_entry(b"Kids").unwrap()[i] {
+            Object::Dict(kid) => kid.name_entry(b"AS").unwrap().to_vec(),
+            _ => panic!("kid {i}"),
+        })
+        .collect();
+    assert_eq!(selected, [b"Off".to_vec(), b"M\xe4nnlich".to_vec()]);
 }

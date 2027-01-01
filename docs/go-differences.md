@@ -80,6 +80,12 @@ to match yet.
   that object and scans on, and the read fails with the same error later.
 - `Error::Alloc`, `Error::OutOfMemory` and `Error::Cancelled` never start a repair: it cannot find
   the objects in object streams, so they would be lost without an error.
+- The walk that marks the objects of a duplicate font or image counts a direct dictionary or array as a level of
+  `max_recursion_depth`, as the comparison of two objects does. Go counts only the references, so a graph of deeply
+  nested direct objects is `Sentinel::MaxRecursionDepth` here, and so is a long chain of references that sit in direct
+  arrays or dictionaries (at the default of 100, more than 50 objects `<< /N [n 0 R] >>` in a row; Go takes 100).
+- A qualified resource name (`Fm0.Fm1.Im0`) in an error message of the optimizer is cut after 4 KiB and ends in
+  `...`; Go prints it whole.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 
@@ -182,10 +188,14 @@ changes nothing in the read, validate and optimize passes here.
   `fillRadioButtons`, the first decoded match for the legacy match. A `FillFonts` key that matches
   the font of a `DA` by prefix is the first in byte order, and the Roboto object of the document
   that an update reuses is the one of the lowest number.
+- **Radio state names that are not UTF-8.** The export gives such a name with U+FFFD, so the fill takes that text
+  for the state it came from. If it is the text of the current `V`, nothing changes. Else the first state with that
+  text is chosen, if no state has exactly that name. Two states with the same text cannot be told apart. Go compares
+  the bytes.
 - **The form font cache.** Go's `CacheFormFonts` writes `FormFontObjects`, which the fill never
   reads: `ensureUTF8FormFont` reads the `FontObjects` of the optimization. So the optimization
   keeps only the Roboto object of `FontObjects` on the context, and `cache_form_fonts` is still
-  dropped.
+  dropped. It registers a font once, however many names refer to it, and takes the cancel flag.
 - **Appearance streams.** A stream over 16 MiB is an error (Go has no cap). An existing appearance
   is rewritten only if its filter is Flate or it has none; another filter is
   `Error::UnsupportedFilter` (Go encodes it).
