@@ -353,13 +353,15 @@ pub(super) fn is_field(
 /// trimmed; blank ones only if `keep_blank`.
 fn extract_strings(
     x: &mut XRefTable,
+    cx: &Cx<'_>,
     a: &[Object],
     keep_blank: bool,
 ) -> Result<Vec<String>, Error> {
     let mut ss = Vec::new();
-    // Many elements can refer to one long string.
+    // Many elements can refer to one long string, whose decoding is the work of each.
     let mut held = x.mem().hold();
     for (i, o) in a.iter().enumerate() {
+        cx.check()?;
         let o = x
             .dereference(o)
             .map_err(|e| e.context(format!("array[{i}]: dereference")))?
@@ -387,17 +389,30 @@ fn extract_strings(
 }
 
 /// `parseOptions` (not required): the texts of the `Opt` array, blanks dropped.
-pub(super) fn parse_options(x: &mut XRefTable, d: &Dict) -> Result<Vec<String>, Error> {
-    parse_opt(x, d, false)
+pub(super) fn parse_options(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    d: &Dict,
+) -> Result<Vec<String>, Error> {
+    parse_opt(x, cx, d, false)
 }
 
 /// `parseChoiceOptions`: as [`parse_options`] with the blank ones, so that a selection index is
 /// the position in `Opt`.
-pub(super) fn parse_choice_options(x: &mut XRefTable, d: &Dict) -> Result<Vec<String>, Error> {
-    parse_opt(x, d, true)
+pub(super) fn parse_choice_options(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    d: &Dict,
+) -> Result<Vec<String>, Error> {
+    parse_opt(x, cx, d, true)
 }
 
-fn parse_opt(x: &mut XRefTable, d: &Dict, keep_blank: bool) -> Result<Vec<String>, Error> {
+fn parse_opt(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    d: &Dict,
+    keep_blank: bool,
+) -> Result<Vec<String>, Error> {
     let Some(o) = d.find(b"Opt") else {
         return Ok(Vec::new());
     };
@@ -406,12 +421,13 @@ fn parse_opt(x: &mut XRefTable, d: &Dict, keep_blank: bool) -> Result<Vec<String
         .map_err(|e| e.context("entry Opt: dereference"))?
         .cloned()
         .unwrap_or_default();
-    extract_strings(x, &a, keep_blank).map_err(|e| e.context("entry Opt"))
+    extract_strings(x, cx, &a, keep_blank).map_err(|e| e.context("entry Opt"))
 }
 
 /// `parseStringLiteralArray`: the entry `key` as a string (one text) or an array of them.
 pub(super) fn parse_string_literal_array(
     x: &mut XRefTable,
+    cx: &Cx<'_>,
     d: &Dict,
     key: &[u8],
 ) -> Result<Vec<String>, Error> {
@@ -429,7 +445,7 @@ pub(super) fn parse_string_literal_array(
             Ok(vec![s])
         }
         Object::Array(a) => {
-            extract_strings(x, a, false).map_err(|e| e.context(format!("entry {k}")))
+            extract_strings(x, cx, a, false).map_err(|e| e.context(format!("entry {k}")))
         }
         _ => Ok(Vec::new()),
     }

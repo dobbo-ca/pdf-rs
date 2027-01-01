@@ -301,9 +301,15 @@ fn matching_radio_button_state(d: &Dict, v_new: &[u8]) -> (Vec<u8>, Vec<u8>) {
 
 /// `radioButtonState`: the state of the group `d` that `v_new` names, the legacy one if there is
 /// no other, else `v_new`.
-fn radio_button_state(x: &mut XRefTable, d: &Dict, v_new: &[u8]) -> Result<Vec<u8>, Error> {
+fn radio_button_state(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    d: &Dict,
+    v_new: &[u8],
+) -> Result<Vec<u8>, Error> {
     let mut legacy = Vec::new();
     for i in 0..kid_count(d) {
+        cx.check()?;
         let states = kid_states(x, d, i)?;
         let (n, legacy_name) = matching_radio_button_state(&states, v_new);
         if !n.is_empty() {
@@ -321,8 +327,14 @@ fn radio_button_state(x: &mut XRefTable, d: &Dict, v_new: &[u8]) -> Result<Vec<u
 
 /// `fillRadioButtons`: sets `AS` of the kids of `d`: `v` for those that have that state, `Off`
 /// for the others (those with states other than `Off`).
-pub(super) fn fill_radio_buttons(x: &mut XRefTable, d: &mut Dict, v: &[u8]) -> Result<(), Error> {
+pub(super) fn fill_radio_buttons(
+    x: &mut XRefTable,
+    cx: &Cx<'_>,
+    d: &mut Dict,
+    v: &[u8],
+) -> Result<(), Error> {
     for i in 0..kid_count(d) {
+        cx.check()?;
         let states = kid_states(x, d, i)?;
         let Some((k, _)) = states.iter().find(|(k, _)| k.as_slice() != OFF) else {
             continue;
@@ -336,6 +348,7 @@ pub(super) fn fill_radio_buttons(x: &mut XRefTable, d: &mut Dict, v: &[u8]) -> R
 /// `fillRadioButtonGroup`.
 pub(super) fn fill_radio_button_group(
     x: &mut XRefTable,
+    cx: &Cx<'_>,
     form: &Form,
     d: &mut Dict,
     id: &str,
@@ -364,13 +377,13 @@ pub(super) fn fill_radio_button_group(
         return Ok(());
     }
 
-    let v = radio_button_state(x, d, v_new.as_bytes())?;
+    let v = radio_button_state(x, cx, d, v_new.as_bytes())?;
     if n.as_deref() == Some(v.as_slice()) {
         return Ok(());
     }
 
     d.set(b"V", Object::Name(v.clone()));
-    fill_radio_buttons(x, d, &v)?;
+    fill_radio_buttons(x, cx, d, &v)?;
     *ok = true;
     Ok(())
 }
@@ -378,6 +391,7 @@ pub(super) fn fill_radio_button_group(
 /// `fillCheckBox`.
 pub(super) fn fill_check_box(
     x: &mut XRefTable,
+    cx: &Cx<'_>,
     form: &Form,
     d: &mut Dict,
     id: &str,
@@ -419,9 +433,11 @@ pub(super) fn fill_check_box(
 
     // `checkBoxWidgets` dereferences all of them before the first one is changed.
     for i in 0..kids {
+        cx.check()?;
         kid_dict(x, d, i)?;
     }
     for i in 0..kids {
+        cx.check()?;
         let widget = kid_dict(x, d, i)?;
         if widget.find(b"AS").is_none() {
             continue;
@@ -440,6 +456,7 @@ pub(super) fn fill_check_box(
 /// `fillBtn`: a check box or a radio button group. A pushbutton is left alone.
 fn fill_btn(
     x: &mut XRefTable,
+    cx: &Cx<'_>,
     form: &Form,
     d: &mut Dict,
     id: &str,
@@ -452,12 +469,12 @@ fn fill_btn(
         return Ok(());
     }
 
-    let opts = parse_options(x, d)?;
+    let opts = parse_options(x, cx, d)?;
 
     if is_radio_button_group(ff) {
-        fill_radio_button_group(x, form, d, id, name, &opts, locked, ok)
+        fill_radio_button_group(x, cx, form, d, id, name, &opts, locked, ok)
     } else {
-        fill_check_box(x, form, d, id, name, locked, ok)
+        fill_check_box(x, cx, form, d, id, name, locked, ok)
     }
 }
 
@@ -719,7 +736,7 @@ fn fill_list_box(
 
     let multi = ff.is_some_and(|f| f & flags::MULTISELECT != 0);
     let v_old = if multi {
-        parse_string_literal_array(x, d, b"V")?
+        parse_string_literal_array(x, cx, d, b"V")?
     } else {
         let (v, _) = x
             .dereference_string_entry(d, b"V")
@@ -759,7 +776,7 @@ fn fill_ch(
     fonts: &mut Fonts,
     ok: &mut bool,
 ) -> Result<(), Error> {
-    let opts = parse_choice_options(x, d)?;
+    let opts = parse_choice_options(x, cx, d)?;
 
     if ff.is_some_and(|f| f & flags::COMBO != 0) {
         fill_combo_box(x, cx, form, d, id, name, &opts, locked, fonts, ok)
@@ -783,7 +800,7 @@ fn fill_field(
     ok: &mut bool,
 ) -> Result<(), Error> {
     match ft {
-        b"Btn" => fill_btn(x, form, d, id, name, locked, ok),
+        b"Btn" => fill_btn(x, cx, form, d, id, name, locked, ok),
         b"Ch" => fill_ch(x, cx, form, d, id, name, locked, ff, fonts, ok),
         b"Tx" => fill_tx(x, cx, form, d, id, name, locked, ff, fonts, ok),
         _ => Ok(()),
