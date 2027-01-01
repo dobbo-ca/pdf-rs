@@ -136,7 +136,7 @@ fn validate_appearance_entry(
         return Ok(());
     };
     match validate_appearance_dict_entry(v, &o) {
-        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(e) if e.is_fatal() => Err(e),
         Err(_) => {
             d.delete(entry_name.as_bytes());
             Ok(())
@@ -484,7 +484,7 @@ fn validate_form_field_parts(
     requires_da: bool,
 ) -> Result<(), Error> {
     // dict represents a terminal field and must have Subtype "Widget"
-    if validate_name_entry(
+    if let Err(e) = validate_name_entry(
         v.x,
         d,
         "formFieldDict",
@@ -492,9 +492,10 @@ fn validate_form_field_parts(
         REQUIRED,
         Version::V10,
         Some(&|s: &[u8]| s == b"Widget"),
-    )
-    .is_err()
-    {
+    ) {
+        if e.is_fatal() {
+            return Err(e);
+        }
         d.set(b"Subtype", Object::name("Widget"));
     }
 

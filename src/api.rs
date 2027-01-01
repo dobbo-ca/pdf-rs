@@ -311,7 +311,8 @@ pub fn write_context(
 mod tests {
     use super::*;
     use crate::error::Sentinel;
-    use crate::object::{Rect, Ref};
+    use crate::model::EntryObject;
+    use crate::object::{Object, Rect, Ref};
 
     /// The PDF of Go's `catalogEndobjPDF(false)`: the page tree root is object 1, the catalog 3.
     fn catalog_pdf() -> Vec<u8> {
@@ -614,5 +615,86 @@ mod tests {
             "cancelled after 200 ms, returned after {took:?}: {:?}",
             r.err()
         );
+    }
+
+    // The first leaf of the tree is large, the second small. Whatever `max_alloc` is, a call that
+    // succeeds keeps both.
+    #[test]
+    fn a_name_tree_leaf_over_max_alloc_is_an_error() {
+        fn entries(n: &crate::model::names::Node) -> usize {
+            n.names.len() + n.kids.iter().map(entries).sum::<usize>()
+        }
+        let names: String = (0..2_000).map(|i| format!("(k{i:07}) null ")).collect();
+        let data = classic_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 4 0 R >> >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_string(),
+                "<< /Kids [5 0 R 6 0 R] >>".to_string(),
+                format!("<< /Names [{names}] /Limits [(k0000000) (k0001999)] >>"),
+                "<< /Names [(z) null] /Limits [(z) (z)] >>".to_string(),
+            ],
+            1,
+        );
+        let cancel = AtomicBool::new(false);
+        let full = read_and_validate(&data, &Config::default(), &cancel).unwrap();
+        assert_eq!(entries(&full.xref.names["Dests"]), 2_001);
+        let peak = full.xref.mem().peak();
+        for i in 1..=20 {
+            let mut cfg = Config::default();
+            cfg.limits.max_alloc = peak * i / 20;
+            match read_and_validate(&data, &cfg, &cancel) {
+                Ok(ctx) => assert_eq!(
+                    ctx.xref.names.get("Dests").map(entries),
+                    Some(2_001),
+                    "max_alloc {} of a peak of {peak}",
+                    cfg.limits.max_alloc
+                ),
+                Err(e) => assert!(matches!(e.root(), Error::Alloc { .. }), "{e}"),
+            }
+        }
+    }
+
+    // The resources of the appearance are a large object of an object stream, parsed when the
+    // appearance is validated. Whatever `max_alloc` is, a call that succeeds keeps `/N`.
+    #[test]
+    fn an_appearance_over_max_alloc_is_an_error() {
+        fn has_appearance(ctx: &Context) -> bool {
+            ctx.xref.table.values().any(|e| {
+                matches!(&e.object, Some(EntryObject::Obj(Object::Dict(d)))
+                    if matches!(d.find(b"AP"), Some(Object::Dict(ap)) if ap.find(b"N").is_some()))
+            })
+        }
+        let plain = classic_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Annots [4 0 R] >>".to_string(),
+                "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /AP << /N 5 0 R >> >>".to_string(),
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources 6 0 R /Length 0 >>\nstream\n\nendstream"
+                    .to_string(),
+                format!("<< /Foo [{}] >>", "0 ".repeat(50_000)),
+            ],
+            1,
+        );
+        let cancel = AtomicBool::new(false);
+        // The writer puts the objects into an object stream.
+        let mut ctx = read(&plain, &Config::default(), &cancel).unwrap();
+        let data = write_context(&mut ctx, &WriteEnv::parity(), &cancel).unwrap();
+        let full = read_and_validate(&data, &Config::default(), &cancel).unwrap();
+        assert!(has_appearance(&full));
+        let peak = full.xref.mem().peak();
+        for i in 1..=20 {
+            let mut cfg = Config::default();
+            cfg.limits.max_alloc = peak * i / 20;
+            match read_and_validate(&data, &cfg, &cancel) {
+                Ok(ctx) => assert!(
+                    has_appearance(&ctx),
+                    "max_alloc {} of a peak of {peak}: the call succeeds without the appearance",
+                    cfg.limits.max_alloc
+                ),
+                Err(e) => assert!(matches!(e.root(), Error::Alloc { .. }), "{e}"),
+            }
+        }
     }
 }

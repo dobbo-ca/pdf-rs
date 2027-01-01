@@ -1484,9 +1484,11 @@ impl TreeVisit {
 }
 
 /// `fatalTreeError`: errors that end a tree walk even where a failing subtree is otherwise
-/// skipped: the recursion limit, and the cycle and duplicate errors of both tree kinds.
+/// skipped: the recursion limit, the cycle and duplicate errors of both tree kinds, and an error
+/// that says nothing about the document (`Error::is_fatal`).
 pub fn fatal_tree_error(err: &Error) -> bool {
-    err.is(Sentinel::MaxRecursionDepth)
+    err.is_fatal()
+        || err.is(Sentinel::MaxRecursionDepth)
         || err.is(Sentinel::NameTreeCycle)
         || err.is(Sentinel::NameTreeDuplicate)
         || err.is(Sentinel::NumberTreeCycle)

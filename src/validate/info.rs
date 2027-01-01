@@ -100,15 +100,19 @@ fn validate_keywords(x: &mut XRefTable, v: &Object) -> Result<(), Error> {
             return Err(e.context("dereference string or hex literal"));
         }
     };
-    add_keywords(x, &s);
+    add_keywords(x, &s)?;
+    x.held.grow_by(s.len() as u64)?;
     x.keywords = s;
     Ok(())
 }
 
 /// The text of a string entry, empty if it fails (Go assigns the result to the field before it
-/// looks at the error).
+/// looks at the error). The table keeps the text, so it is charged for the table's life.
 fn text_of(x: &mut XRefTable, v: &Object) -> (String, Option<Error>) {
-    match x.dereference_string_or_hex_literal(v, Version::V10, None) {
+    let kept = x
+        .dereference_string_or_hex_literal(v, Version::V10, None)
+        .and_then(|s| x.held.grow_by(s.len() as u64).map(|()| s));
+    match kept {
         Ok(s) => (s, None),
         Err(e) => (String::new(), Some(e)),
     }

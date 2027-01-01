@@ -1049,6 +1049,15 @@ fn validate_name_tree_names(
         let o = a[i].clone();
 
         if i.is_multiple_of(2) {
+            if matches!(o, Object::Ref(_)) {
+                // The key takes the place of its reference in the two stored copies of the array
+                // and in the node, and the entry keeps its text (up to 3 bytes for each byte).
+                let n = match v.x.dereference(&o) {
+                    Ok(s @ (Object::String(_) | Object::Hex(_))) => 6 * s.copy_bytes(),
+                    _ => 0,
+                };
+                v.x.held.grow_by(n)?;
+            }
             let (k, raw, key_obj) = validate_name_tree_key(v.x, &o)
                 .map_err(|e| e.context(format!("name tree {name} Names[{i}]")))?;
             a[i] = key_obj.clone();

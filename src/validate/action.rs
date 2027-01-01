@@ -230,8 +230,11 @@ fn validate_go_to_e_action_dict(
     let f = validate_file_spec_entry(v.x, v.cancel, d, dict_name, "F", OPTIONAL, Version::V11)?;
 
     // D, required, name, byte string or array
-    let repaired = validate_remote_action_destination_entry(v.x, d, dict_name, "D").is_err()
-        && validate_remote_action_destination_entry(v.x, d, dict_name, "Dest").is_ok();
+    let repaired = match validate_remote_action_destination_entry(v.x, d, dict_name, "D") {
+        Ok(_) => false,
+        Err(e) if e.is_fatal() => return Err(e),
+        Err(_) => validate_remote_action_destination_entry(v.x, d, dict_name, "Dest").is_ok(),
+    };
 
     // NewWindow, optional, boolean, since V1.1 in relaxed mode
     validate_boolean_entry(v.x, d, dict_name, "NewWindow", OPTIONAL, Version::V11, None)?;

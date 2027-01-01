@@ -238,6 +238,16 @@ impl Error {
         e
     }
 
+    /// Whether the error says nothing about the document: the caller cancelled, or the memory
+    /// budget is used up. A validator that skips or removes an entry that is not valid must
+    /// return such an error, or the result has lost a good entry.
+    pub(crate) fn is_fatal(&self) -> bool {
+        matches!(
+            self.root(),
+            Error::Cancelled | Error::Alloc { .. } | Error::OutOfMemory
+        )
+    }
+
     /// `errors.Is(err, model.ErrLimitExceeded)`.
     pub fn is_limit_exceeded(&self) -> bool {
         matches!(self.root(), Error::Limit(_))

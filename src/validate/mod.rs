@@ -453,7 +453,7 @@ fn validate_page_labels(
     };
     let indirect = matches!(o, Object::Ref(_));
     let r = validate_page_labels_tree(v, &o, since);
-    if !indirect && r.is_err() && !v.cancel.load(Ordering::Relaxed) {
+    if !indirect && r.as_ref().is_err_and(|e| !e.is_fatal()) {
         return Ok(());
     }
     r

@@ -111,6 +111,9 @@ factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` t
 - **Shared masks.** An image that other images share as `Mask`, `SMask` or `Alternates` is
   validated once per pass (again on a deeper path, for the depth limit). Go validates it once per
   path to it, which doubles with each level.
+- **Repairs.** Relaxed validation drops a name tree node, an appearance, a page label tree or a font
+  that fails. It never does so because the call was cancelled or `max_alloc` was reached: the call
+  fails.
 
 ## Fonts
 

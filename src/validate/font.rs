@@ -949,7 +949,10 @@ fn validate_type0_font_dict(v: &mut Validator<'_>, d: &Dict) -> FontResult<Vec<u
 
     // DescendantFonts: one-element array specifying the CIDFont dictionary that is the
     // descendant of this Type 0 font, required.
-    if validate_descendant_fonts(v.x, v.cancel, d, dict_name, REQUIRED).is_err() {
+    if let Err(e) = validate_descendant_fonts(v.x, v.cancel, d, dict_name, REQUIRED) {
+        if e.is_fatal() {
+            return Err(e.into());
+        }
         return Err(FontErr {
             name: font_name,
             err: missing_font(),
@@ -1165,6 +1168,7 @@ fn check_font_ind_ref_validation_state(x: &mut XRefTable, r: Ref) -> Result<bool
 /// dereference is a missing font in relaxed validation.
 fn dereference_font_dict(x: &mut XRefTable, r: Ref) -> Result<Dict, Error> {
     match x.dereference_dict_ref(r) {
+        Err(e) if e.is_fatal() => Err(e.context("font: dereference dict")),
         Err(e) => Err(missing_font().context(format!("font: dereference dict: {e}"))),
         Ok(None) => Err(missing_font().context("font: missing dict")),
         Ok(Some(d)) => Ok(d.clone()),
