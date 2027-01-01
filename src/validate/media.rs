@@ -734,12 +734,16 @@ impl MediaClipTraversal {
         v.check().map_err(|e| e.context(context()))?;
 
         let mut clip_obj_nr = 0;
-        if let Some(raw) = raw.as_ref().filter(|o| !o.is_null()) {
-            v.x.check_recursion_depth("MediaClip chain", depth)
+        let _level = if let Some(raw) = raw.as_ref().filter(|o| !o.is_null()) {
+            let level = v
+                .enter_level("MediaClip chain", depth)
                 .map_err(|e| e.context(context()))?;
             clip_obj_nr = ref_num(raw);
             self.enter(clip_obj_nr).map_err(|e| e.context(context()))?;
-        }
+            Some(level)
+        } else {
+            None
+        };
 
         let r = self
             .validate_clip(v, d, dict_name, entry_name, required, since, depth)
@@ -1304,7 +1308,7 @@ fn validate_rendition_dict_depth(
     visit: &mut RenditionVisit,
 ) -> Result<(), Error> {
     v.check()?;
-    v.x.check_recursion_depth("rendition graph", depth)?;
+    let _level = v.enter_level("rendition graph", depth)?;
     visit.enter(owner_obj_nr)?;
 
     let r = if visit.already_validated(owner_obj_nr, depth) {

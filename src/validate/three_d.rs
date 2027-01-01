@@ -148,6 +148,7 @@ fn validate_3d_view_path(v: &mut Validator<'_>, d: &Dict) -> Result<(), Error> {
                 )));
             }
             for (i, value) in a.iter().enumerate() {
+                v.check()?;
                 validate_3d_path_member(v, value)
                     .map_err(|e| e.context(format!("dict={dict_name} entry=U3DPath[{i}]")))?;
             }

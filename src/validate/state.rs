@@ -107,6 +107,9 @@ pub struct PassState {
     pub rendition_pages: RenditionPageIndex,
     /// `withMediaValidation`: the 3D streams and rich media objects that validated, by role.
     pub media_validated: BTreeSet<(super::media::MediaValidationKind, crate::object::Ref)>,
+    /// The image streams that validated, by object number and by whether they were an alternate
+    /// image, with the greatest depth in the image graph (xobject.rs).
+    pub images_validated: BTreeMap<(i64, bool), u64>,
     /// `withFormActionPages` (form_actions.go:37): the page numbers of the widgets of one AcroForm
     /// validation pass; `None` outside of it.
     pub form_action_pages: Option<super::action::FormActionPages>,
@@ -122,6 +125,7 @@ impl Default for PassState {
             resources: None,
             rendition_pages: RenditionPageIndex::default(),
             media_validated: BTreeSet::new(),
+            images_validated: BTreeMap::new(),
             form_action_pages: None,
         }
     }

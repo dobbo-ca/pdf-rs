@@ -86,6 +86,10 @@ to match yet.
   arrays or dictionaries (at the default of 100, more than 50 objects `<< /N [n 0 R] >>` in a row; Go takes 100).
 - A qualified resource name (`Fm0.Fm1.Im0`) in an error message of the optimizer is cut after 4 KiB and ends in
   `...`; Go prints it whole.
+- Validation also limits the stack of the levels that all its recursions have open together
+  (`MAX_NESTED_STACK`, 1568 KiB at a fixed cost per level of 1 to 3.75 KiB), with the same error: one
+  kind of graph can nest in another (a page tree, its resources, a form in them, its annotations'
+  actions), each within its own limit. At the default depth limit the graphs that can nest stay below it.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 
@@ -119,6 +123,22 @@ tables and decode, baseline and progressive scans, restarts, IDCT, colour conver
 calls jpeg-rs to decode. CMYK and Adobe YCCK JPEGs, and Go's non-standard ("flex") sampling
 factors, decode exactly as Go does, with Go's `FormatError`/`UnsupportedError` text and classes
 `jpeg/format`/`jpeg/unsupported`; none of them is a known gap.
+
+## Validation
+
+- **`GoTo3DView` target.** The action checks that its target annotation (`TA`) is a 3D annotation
+  before it validates that annotation, not after. In Go the target can be the widget that holds the
+  action, which overflows the stack. A valid file gives the same result; an invalid one can name
+  another entry in its error.
+- **Outline cycles.** The repair of an item list can link an item to one that leads back to it. Go
+  then walks the cycle for ever; here the outline is removed, as for other items that cannot be
+  repaired.
+- **Shared masks.** An image that other images share as `Mask`, `SMask` or `Alternates` is
+  validated once per pass (again on a deeper path, for the depth limit). Go validates it once per
+  path to it, which doubles with each level.
+- **Repairs.** Relaxed validation drops a name tree node, an appearance, a page label tree or a font
+  that fails. It never does so because the call was cancelled or `max_alloc` was reached: the call
+  fails.
 
 ## Fonts
 

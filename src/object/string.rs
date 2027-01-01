@@ -64,7 +64,7 @@ pub fn unescape(s: &[u8]) -> Vec<u8> {
     let mut esc = false;
     let mut long_eol = false;
     let mut octal: Vec<u8> = Vec::new();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(s.len());
 
     for &c in s {
         if long_eol {
@@ -249,7 +249,7 @@ pub fn hex_encode(b: &[u8]) -> Vec<u8> {
 /// [`Error::Hex`] for the first invalid digit; an odd number of valid digits is
 /// [`Error::Corrupt`] ("encoding/hex: odd length hex string").
 pub fn hex_decode(s: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(s.len() / 2);
     let (pairs, rest) = s.as_chunks::<2>();
     for &[p, q] in pairs {
         let Some(a) = hex_val(p) else {

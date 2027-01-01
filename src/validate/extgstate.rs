@@ -545,7 +545,7 @@ fn validate_halftone_entry(
         }
         Some(raw) => raw,
     };
-    v.x.check_recursion_depth("halftone graph", depth)?;
+    let _level = v.enter_level("halftone graph", depth)?;
     let halftone_obj_nr = function_object_identity(raw);
     t.graph.enter(halftone_obj_nr, Sentinel::HalftoneCycle)?;
     let r = validate_halftone_entered(v, t, d, dict_name, entry_name, required, depth);

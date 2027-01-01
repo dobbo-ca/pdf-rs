@@ -7,6 +7,7 @@
 use super::Object;
 use super::string::{escape, hex_decode, unescape};
 use crate::error::Error;
+use crate::ledger::Mem;
 
 fn invalid_utf16be() -> Error {
     Error::Corrupt("invalid UTF-16BE detected".into())
@@ -26,6 +27,13 @@ pub fn is_utf16be(b: &[u8]) -> bool {
     !b.is_empty() && b.len().is_multiple_of(2) && b.starts_with(&[0xFE, 0xFF])
 }
 
+/// The text of `chars` in a buffer of its exact length: a table can keep it for its whole life.
+fn exact_text(chars: impl Iterator<Item = char> + Clone) -> String {
+    let mut s = String::with_capacity(chars.clone().map(char::len_utf8).sum());
+    s.extend(chars);
+    s
+}
+
 /// `decodeUTF16String` / `DecodeUTF16String`: UTF-16BE with a byte order mark to text. Only valid
 /// surrogate pairs are accepted.
 ///
@@ -37,7 +45,7 @@ pub fn decode_utf16_string(b: &[u8]) -> Result<String, Error> {
     }
     // Strip the BOM.
     let mut rest = &b[2..];
-    let mut units: Vec<u16> = Vec::new();
+    let mut units: Vec<u16> = Vec::with_capacity(rest.len() / 2);
 
     while let [hi, lo, tail @ ..] = rest {
         let val = u16::from_be_bytes([*hi, *lo]);
@@ -75,9 +83,9 @@ pub fn decode_utf16_string(b: &[u8]) -> Result<String, Error> {
         rest = tail2;
     }
 
-    Ok(char::decode_utf16(units)
-        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect())
+    Ok(exact_text(
+        char::decode_utf16(units.iter().copied()).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)),
+    ))
 }
 
 /// `EncodeUTF16String`: text as UTF-16BE with a byte order mark.
@@ -159,7 +167,7 @@ pub fn pdf_doc_encoding_char(b: u8) -> char {
 
 /// `decodePDFDocEncoding`.
 pub fn decode_pdf_doc_encoding(b: &[u8]) -> String {
-    b.iter().map(|&c| pdf_doc_encoding_char(c)).collect()
+    exact_text(b.iter().map(|&c| pdf_doc_encoding_char(c)))
 }
 
 /// `isPDFDocEncodingASCII`: whether `b` can keep its ASCII byte representation.
@@ -182,6 +190,18 @@ fn decode_text_string(bb: &[u8]) -> Result<String, Error> {
         return Ok(bb.iter().map(|&c| char::from(c)).collect());
     }
     Ok(decode_pdf_doc_encoding(bb))
+}
+
+/// [`decode_text_string`], with its buffers charged to `mem` while it runs.
+///
+/// # Errors
+/// [`Error::Alloc`], or as [`string_literal_to_string`].
+pub(crate) fn decode_text_string_charged(mem: &Mem, bb: &[u8]) -> Result<String, Error> {
+    // A byte that is not ASCII becomes at most 3 bytes of text, and so do the two bytes of a UTF-16
+    // unit, which are copied first.
+    let growth = if is_pdf_doc_encoding_ascii(bb) { 1 } else { 3 };
+    let _held = mem.charge((bb.len() as u64).saturating_mul(growth))?;
+    decode_text_string(bb)
 }
 
 /// `StringLiteralToString`: unescapes the body of a literal string and decodes its text
@@ -212,6 +232,25 @@ pub fn string_or_hex_literal(obj: &Object) -> Result<String, Error> {
         _ => Err(Error::Corrupt(
             "expected StringLiteral or HexLiteral".into(),
         )),
+    }
+}
+
+/// [`string_or_hex_literal`], with the buffers of the conversion charged to `mem` while it runs. The
+/// caller charges the text if it keeps it.
+///
+/// # Errors
+/// As [`string_or_hex_literal`], and [`Error::Alloc`].
+pub(crate) fn string_or_hex_literal_charged(mem: &Mem, obj: &Object) -> Result<String, Error> {
+    match obj {
+        Object::String(s) => {
+            let _bytes = mem.charge(s.len() as u64)?;
+            decode_text_string_charged(mem, &unescape(s))
+        }
+        Object::Hex(h) => {
+            let _bytes = mem.charge(h.len() as u64 / 2)?;
+            decode_text_string_charged(mem, &hex_decode(h)?)
+        }
+        _ => string_or_hex_literal(obj),
     }
 }
 

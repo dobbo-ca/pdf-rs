@@ -5,12 +5,12 @@
 //! collected. This file also holds `checkValidationTree` (numberTree.go:329), which the other
 //! tree walks (outlines, form fields, structure tree, name trees) call.
 
-use super::Validator;
 use super::object::{
     OPTIONAL, REQUIRED, TreeVisit, validate_integer_array_entry, validate_integer_entry,
     validate_name_entry, validate_string_entry,
 };
 use super::struct_tree::validate_struct_tree_root_k_context;
+use super::{Level, Validator};
 use crate::error::{Error, Sentinel};
 use crate::model::deref::type_name;
 use crate::model::{EntryObject, Version, XRefTable};
@@ -21,9 +21,9 @@ use crate::object::{Dict, Object, Ref};
 ///
 /// # Errors
 /// [`Error::Cancelled`] and [`Sentinel::MaxRecursionDepth`].
-pub fn check_validation_tree(v: &Validator<'_>, name: &str, depth: u64) -> Result<(), Error> {
+pub fn check_validation_tree(v: &Validator<'_>, name: &str, depth: u64) -> Result<Level, Error> {
     v.check()?;
-    v.x.check_recursion_depth(name, depth)
+    v.enter_level(name, depth)
 }
 
 /// `model.WrapRecursionError` (recursion.go:129): adds `context` to `err` unless it is the
@@ -271,7 +271,7 @@ fn validate_number_tree_depth(
     depth: u64,
     visit: &mut TreeVisit,
 ) -> Result<(i64, i64), Error> {
-    check_validation_tree(v, &format!("number tree {name}"), depth)?;
+    let _level = check_validation_tree(v, &format!("number tree {name}"), depth)?;
 
     let (mut first_key, mut last_key) = initial_range(v, name);
 

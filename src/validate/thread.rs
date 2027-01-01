@@ -292,7 +292,7 @@ fn validate_thread_dict(v: &mut Validator<'_>, o: &Object, since: Version) -> Re
     if let Some(info) = d.find(b"I")
         && !info.is_null()
     {
-        validate_document_info_dict(v.x, info)
+        validate_document_info_dict(v.x, v.cancel, info)
             .map_err(|e| entry_error(e, "thread", obj_nr, "I"))?;
     }
 

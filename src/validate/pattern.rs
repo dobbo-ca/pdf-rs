@@ -245,7 +245,7 @@ pub fn validate_pattern(v: &mut Validator<'_>, o: &Object) -> Result<(), Error> 
 fn validate_traversal(v: &mut Validator<'_>, o: &Object) -> Result<(), Error> {
     v.check()?;
     let depth = v.st.pattern_depth.saturating_add(1);
-    v.x.check_recursion_depth("Pattern graph", u64::try_from(depth).unwrap_or(u64::MAX))?;
+    let _level = v.enter_level("Pattern graph", u64::try_from(depth).unwrap_or(u64::MAX))?;
     let depths = current_graph_depths(&v.st);
     let pattern_obj_nr = pattern_object_identity(o);
     enter(v, pattern_obj_nr)?;

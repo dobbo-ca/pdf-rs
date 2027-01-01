@@ -27,11 +27,11 @@ fn chain_pdf(levels: usize) -> Vec<u8> {
         .into_bytes(),
     );
 
-    pdf(&objects)
+    pdf_of(&objects)
 }
 
-/// A PDF file of the objects `objects`, numbered from 1; the first is the catalog.
-fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+/// A classic PDF of `objects` (numbers 1..); object 1 is the catalog.
+fn pdf_of(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut f = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -120,7 +120,138 @@ fn duplicate_font_graph_of_nested_direct_objects() {
         let (open, close) = ("<</a ".repeat(NESTING), ">>".repeat(NESTING));
         objects.push(format!("{open}{leaf}{close}").into_bytes());
     }
-    if let Err(e) = run(pdf(&objects)) {
+    if let Err(e) = run(pdf_of(&objects)) {
         assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
+    }
+}
+
+/// Reads and validates `data` on a 2 MiB thread, the default of a spawned one.
+fn validate(data: Vec<u8>, limits: Limits) -> Result<(), pdf::Error> {
+    let worker = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let cfg = Config {
+                limits,
+                ..Config::default()
+            };
+            api::read_and_validate(&data, &cfg, &AtomicBool::new(false)).map(|_| ())
+        });
+    match worker.map(|w| w.join()) {
+        Ok(Ok(r)) => r,
+        _ => panic!("the validation thread did not finish"),
+    }
+}
+
+/// The target annotation of a `GoTo3DView` action is the widget that holds the action.
+#[test]
+fn a_3d_view_action_on_its_own_annotation_is_an_error() {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] \
+         /A << /S /GoTo3DView /TA 4 0 R /V 0 >> >>",
+    ]
+    .map(|o| o.as_bytes().to_vec());
+    assert!(validate(pdf_of(&objects), Limits::default()).is_err());
+}
+
+/// One acyclic path through eight graphs that validation walks with a depth count of their own, with
+/// the given levels of each: page tree, annotation replies, actions, renditions, media clips, forms,
+/// colour spaces and functions. Each object refers to the next one.
+fn nested_graphs_pdf(levels: [usize; 8]) -> Vec<u8> {
+    let [
+        pages,
+        replies,
+        actions,
+        renditions,
+        clips,
+        forms,
+        spaces,
+        functions,
+    ] = levels;
+    let stream = |d: &str| format!("<< {d} /Length 1 >>\nstream\n \nendstream");
+    let form = |d: &str| {
+        stream(&format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << {d} >>"
+        ))
+    };
+    let mut o = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+    for _ in 0..pages {
+        let (parent, next) = (o.len(), o.len() + 2);
+        let parent = if parent == 1 {
+            String::new()
+        } else {
+            format!("/Parent {parent} 0 R")
+        };
+        o.push(format!(
+            "<< /Type /Pages /Count 1 /Kids [{next} 0 R] {parent} >>"
+        ));
+    }
+    let (parent, next) = (o.len(), o.len() + 2);
+    o.push(format!(
+        "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 1 1] /Annots [{next} 0 R] >>"
+    ));
+    let mut push = |times: usize, f: &dyn Fn(&str) -> String| {
+        for _ in 0..times {
+            let next = format!("{} 0 R", o.len() + 2);
+            o.push(f(&next));
+        }
+    };
+    push(replies, &|r| {
+        format!("<< /Subtype /Text /Rect [0 0 1 1] /IRT {r} >>")
+    });
+    push(1, &|r| {
+        format!("<< /Subtype /Widget /Rect [0 0 1 1] /A {r} >>")
+    });
+    push(actions, &|r| {
+        format!("<< /S /Named /N /NextPage /Next {r} >>")
+    });
+    push(1, &|r| format!("<< /S /Rendition /JS (x) /R {r} >>"));
+    push(renditions, &|r| format!("<< /S /SR /R [{r}] >>"));
+    push(1, &|r| format!("<< /S /MR /C {r} >>"));
+    push(clips, &|r| format!("<< /S /MCS /D {r} >>"));
+    push(1, &|r| format!("<< /S /MCD /D {r} >>"));
+    push(forms, &|r| {
+        form(&format!(
+            "/ExtGState << /G << /SMask << /S /Alpha /G {r} >> >> >>"
+        ))
+    });
+    push(1, &|r| {
+        form(&format!("/ColorSpace << /C [/ICCBased {r}] >>"))
+    });
+    push(spaces, &|r| {
+        stream(&format!("/N 1 /Alternate [/ICCBased {r}]"))
+    });
+    push(1, &|r| {
+        stream(&format!("/N 1 /Alternate [/Separation /X /DeviceGray {r}]"))
+    });
+    push(functions, &|r| {
+        format!("<< /FunctionType 3 /Domain [0 1] /Functions [{r}] /Bounds [] /Encode [0 1] >>")
+    });
+    push(1, &|_| {
+        "<< /FunctionType 2 /Domain [0 1] /N 1 >>".to_string()
+    });
+    let objects: Vec<_> = o.into_iter().map(String::into_bytes).collect();
+    pdf_of(&objects)
+}
+
+#[test]
+fn graphs_nested_in_each_other_at_the_ceiling() {
+    // At the default limit the whole path is validated.
+    if let Err(e) = validate(nested_graphs_pdf([98; 8]), Limits::default()) {
+        panic!("at the default limit: {e}");
+    }
+    // At the ceiling the path is refused before the stack overflows, also when it is made of the
+    // graphs with the largest frames.
+    let limits = Limits {
+        max_recursion_depth: u64::MAX,
+        ..Limits::default()
+    };
+    for levels in [[240; 8], [250, 0, 0, 0, 0, 250, 250, 250]] {
+        match validate(nested_graphs_pdf(levels), limits) {
+            Err(e) => assert!(e.is(Sentinel::MaxRecursionDepth), "{levels:?}: {e}"),
+            Ok(()) => panic!("{levels:?} was accepted"),
+        }
     }
 }

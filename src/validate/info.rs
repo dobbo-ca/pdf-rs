@@ -3,12 +3,14 @@
 //! Relaxed validation only: the spec violations that Go collects for its notices (the version of
 //! `Trapped`, a missing `ModDate` beside a `PieceInfo`) have no effect and are not collected.
 
+use super::check_cancel;
 use super::metadata::add_keywords;
 use super::object::validate_date_object;
 use crate::error::{Error, Sentinel};
 use crate::model::deref::text;
 use crate::model::{Version, XRefTable};
 use crate::object::Object;
+use std::sync::atomic::AtomicBool;
 
 /// `DocumentProperty`: whether a property name may be modified (`Keywords`, `Producer`,
 /// `CreationDate`, `ModDate` and `Trapped` are managed by the writer).
@@ -31,8 +33,11 @@ fn is_one_of(s: &[u8], set: &[&str]) -> bool {
 
 /// `validateInfoDictDate`: the date as `DateString`. Relaxed validation repairs a date that is
 /// no date to the empty string.
-fn validate_info_dict_date(x: &mut XRefTable, o: &Object) -> String {
-    validate_date_object(x, o, Version::V10).unwrap_or_default()
+fn validate_info_dict_date(x: &mut XRefTable, o: &Object) -> Result<String, Error> {
+    match validate_date_object(x, o, Version::V10) {
+        Err(e) if !e.is_fatal() => Ok(String::new()),
+        r => r,
+    }
 }
 
 /// `validateInfoDictTrapped`.
@@ -70,6 +75,7 @@ fn validate_info_dict_trapped(x: &mut XRefTable, o: &Object) -> Result<(), Error
 /// `handleProperties`: a custom entry of the info dictionary is a property of the document.
 fn handle_properties(x: &mut XRefTable, key: &[u8], val: &Object) -> Result<(), Error> {
     match x.dereference_string_or_hex_literal(val, Version::V10, None) {
+        Err(e) if e.is_fatal() => Err(e),
         Err(_) => {
             // Relaxed: any other value is ignored, if it resolves.
             x.dereference(val).map_err(|e| e.context("dereference"))?;
@@ -98,15 +104,19 @@ fn validate_keywords(x: &mut XRefTable, v: &Object) -> Result<(), Error> {
             return Err(e.context("dereference string or hex literal"));
         }
     };
-    add_keywords(x, &s);
+    x.held.grow_by(s.len() as u64)?;
+    add_keywords(x, &s)?;
     x.keywords = s;
     Ok(())
 }
 
 /// The text of a string entry, empty if it fails (Go assigns the result to the field before it
-/// looks at the error).
+/// looks at the error). The table keeps the text, so it is charged for the table's life.
 fn text_of(x: &mut XRefTable, v: &Object) -> (String, Option<Error>) {
-    match x.dereference_string_or_hex_literal(v, Version::V10, None) {
+    let kept = x
+        .dereference_string_or_hex_literal(v, Version::V10, None)
+        .and_then(|s| x.held.grow_by(s.len() as u64).map(|()| s));
+    match kept {
         Ok(s) => (s, None),
         Err(e) => (String::new(), Some(e)),
     }
@@ -149,12 +159,12 @@ fn validate_doc_info_dict_entry(x: &mut XRefTable, k: &[u8], v: &Object) -> Resu
         }
         // date, optional
         b"CreationDate" => {
-            x.creation_date = validate_info_dict_date(x, v);
+            x.creation_date = validate_info_dict_date(x, v)?;
             None
         }
         // date, required if PieceInfo is present in document catalog.
         b"ModDate" => {
-            x.mod_date = validate_info_dict_date(x, v);
+            x.mod_date = validate_info_dict_date(x, v)?;
             None
         }
         // name, optional, since V1.3
@@ -174,7 +184,11 @@ fn validate_doc_info_dict_entry(x: &mut XRefTable, k: &[u8], v: &Object) -> Resu
 
 /// `validateDocumentInfoDict`: the entries in key order. A null info object clears the
 /// reference; an invalid UTF-16BE string is ignored (#264).
-pub(crate) fn validate_document_info_dict(x: &mut XRefTable, obj: &Object) -> Result<(), Error> {
+pub(crate) fn validate_document_info_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    obj: &Object,
+) -> Result<(), Error> {
     let d = x
         .dereference_dict(obj)
         .map_err(|e| e.context("document info: dereference dict"))?
@@ -184,6 +198,7 @@ pub(crate) fn validate_document_info_dict(x: &mut XRefTable, obj: &Object) -> Re
         return Ok(());
     };
     for (k, v) in d.iter() {
+        check_cancel(cancel)?;
         match validate_doc_info_dict_entry(x, k, v) {
             Err(e) if is_invalid_utf16be(&e) => {}
             Err(e) => return Err(e),
@@ -198,11 +213,11 @@ pub(crate) fn validate_document_info_dict(x: &mut XRefTable, obj: &Object) -> Re
 ///
 /// # Errors
 /// The errors of the info dictionary's entries, and those of the catalog lookup.
-pub fn validate_document_info_object(x: &mut XRefTable) -> Result<(), Error> {
+pub fn validate_document_info_object(x: &mut XRefTable, cancel: &AtomicBool) -> Result<(), Error> {
     let Some(info) = x.info else {
         return Ok(());
     };
-    if let Err(e) = validate_document_info_dict(x, &Object::Ref(info)) {
+    if let Err(e) = validate_document_info_dict(x, cancel, &Object::Ref(info)) {
         if !e.is(Sentinel::ExpectedDict) {
             return Err(e);
         }
@@ -273,7 +288,7 @@ mod tests {
         want_creation_date: &str,
     ) {
         let mut x = info_xref_table(object.clone());
-        let r = validate_document_info_object(&mut x);
+        let r = validate_document_info_object(&mut x, &AtomicBool::new(false));
         assert_eq!(r.is_err(), want_err, "{r:?}");
         assert_eq!(x.info, want_info.then(info_ref));
         assert_eq!(x.producer, want_producer);
@@ -343,7 +358,7 @@ mod tests {
     fn info_reference_repairs_relaxed() {
         for (object, want_info) in [(Object::Null, false), (Object::Integer(7), false)] {
             let mut x = info_xref_table(object.clone());
-            let r = validate_document_info_object(&mut x);
+            let r = validate_document_info_object(&mut x, &AtomicBool::new(false));
             assert!(r.is_ok(), "{r:?}");
             assert_eq!(x.info, want_info.then(info_ref));
             assert!(same(&table_object(&x, 1), &object));
@@ -356,7 +371,7 @@ mod tests {
         let d = Object::Dict(dict(&[("Producer", string("producer"))]));
         let mut x = info_xref_table(d.clone());
         x.root_dict = Some(dict(&[("PieceInfo", Object::Dict(Dict::default()))]));
-        assert!(validate_document_info_object(&mut x).is_ok());
+        assert!(validate_document_info_object(&mut x, &AtomicBool::new(false)).is_ok());
         assert_eq!(x.info, Some(info_ref()));
         assert!(same(&table_object(&x, 1), &d));
     }
@@ -370,7 +385,7 @@ mod tests {
             ("AAPL:Keywords", Object::Null),
         ]));
         let mut x = info_xref_table(d);
-        assert!(validate_document_info_object(&mut x).is_ok());
+        assert!(validate_document_info_object(&mut x, &AtomicBool::new(false)).is_ok());
         assert_eq!(x.title, "T");
         assert_eq!(x.keywords, "a, b;c;d");
         let k: Vec<&str> = x.keyword_list.iter().map(String::as_str).collect();
@@ -454,7 +469,7 @@ mod tests {
                 super::super::metadata_modified_after_info_dict(&mut v, &mut root).expect("order");
             assert_eq!(authoritative, want_authoritative);
             if authoritative {
-                assert!(validate_document_info_object(v.x).is_ok());
+                assert!(validate_document_info_object(v.x, v.cancel).is_ok());
                 assert!(
                     super::super::metadata::validate_root_metadata(
                         &mut v,
@@ -474,7 +489,7 @@ mod tests {
                     )
                     .is_ok()
                 );
-                assert!(validate_document_info_object(v.x).is_ok());
+                assert!(validate_document_info_object(v.x, v.cancel).is_ok());
             }
             assert_eq!(v.x.producer, want_producer);
             assert_eq!(v.x.info, Some(info_ref()));
@@ -495,5 +510,22 @@ mod tests {
         let mut v = super::super::Validator::new(&mut x, &cancel);
         super::super::fix_info_dict(&mut v, &mut root).expect("fix");
         assert_eq!(v.x.info, None);
+    }
+
+    /// Relaxed validation ignores a value it cannot read, but not one the ledger refuses.
+    #[test]
+    fn a_text_over_max_alloc_is_an_error() {
+        for key in ["Foo", "Title", "Keywords", "CreationDate"] {
+            let mut x = XRefTable::new(Config {
+                limits: crate::config::Limits {
+                    max_alloc: 100,
+                    ..Default::default()
+                },
+                ..Config::default()
+            });
+            let info = Object::Dict(dict(&[(key, string(&"x".repeat(60)))]));
+            let e = validate_document_info_dict(&mut x, &AtomicBool::new(false), &info);
+            assert!(e.is_err_and(|e| e.is_fatal()), "{key}");
+        }
     }
 }

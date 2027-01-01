@@ -121,7 +121,7 @@ Validation, the optimizer and the writer copy the object they are at (`resolve_e
 `.cloned()` lookups, the model walks they call) instead of borrowing it, and drop the copy when
 the frame returns. These copies are not charged one by one; each pass charges a reserve for them
 instead. `XRefTable::start_reserve` (model/xref.rs:997) runs at the start of
-`validate_xref_table` (validate/mod.rs:166), `optimize_xref_table` (optimize/mod.rs:416) and
+`validate_xref_table` (validate/mod.rs:212), `optimize_xref_table` (optimize/mod.rs:416) and
 `api::write_context` (api.rs:166). It scans the loaded objects once, without allocating, and
 charges `WORKING_COPIES` (3) x M until the pass ends, where M is the largest copy path of one
 object: `path_copy_bytes(o)` = `copy_bytes(o)` + the largest `path_copy_bytes` of its elements or
@@ -148,7 +148,8 @@ annotation, action, next action, ...). Each holds a copy of its own object, so a
 distinct objects of size M holds up to 3 x n x M, while the reserve is 3 x M. Their sum is at most
 3 times the objects on the path, which the table's parse charge already counts once, so the peak
 can exceed `max_alloc` by up to 3 times the parse charge of the objects on the longest reference
-chain a pass follows (bounded by `max_recursion_depth` per recursion family). Charging that
+chain a pass follows (bounded by `max_recursion_depth` per recursion family, and in validation by the
+stack of the levels over all families, `MAX_NESTED_STACK`). Charging that
 exactly needs per-frame `Held`s (see "Open").
 
 ## Embedded font
@@ -176,6 +177,11 @@ per object, per row or per stream, returning `Error::Cancelled`. `api::read` che
 does anything else, as `pdfcpu.Read` does. The `dereference*` lookups, which have no cancel
 parameter in Go either, use an internal flag that is never set; the work they can trigger (a lazy
 object-stream decode) is bounded by `max_decode_bytes` and the ledger.
+
+A validation loop checks it for each element that it copies or validates as an object of its own:
+one array can refer to the same large object many times. Relaxed validation skips or removes an
+entry that fails, but never for `Error::Cancelled`, `Error::Alloc` or `Error::OutOfMemory`
+(`Error::is_fatal`): those end the call.
 
 ## Appendix: Input-sized allocations and their charge
 
@@ -222,16 +228,21 @@ Each row gets one decision:
 | model/resources.rs:625-633 | the consolidated resources that each page stores | **fixed**: the frame's charge moves to the table's `Held` |
 | model/resources.rs:257, :277, :298, :384, :462-510, :535-539, :708 | content and resource lookups; the merge of one node's resources; the cut of one sub dictionary; `DeleteObject`'s walk copy | r (model/xref.rs:997; the merge is also charged with its frame, see above) |
 | model/resources.rs:357 | combined page content | b |
-| model/names.rs:95-120, :198-223 | name tree entries; the tree written back as dictionaries | b (entries: the 4 times the array of validate/name_tree.rs:1077) / **fixed** (write-back, to the table's `Held`: the new `/Names` object, `ENTRY_BYTES` (model/names.rs:142); the hex `/Limits` (:200); the hex keys and value copies of a leaf's `/Names` (:213); `ENTRY_BYTES` and the dictionary of each new kid object (:228); the root copy registered in `/Names` (:243)) |
+| validate/name_tree.rs:1075; model/names.rs:154-222 | name tree entries; the tree written back as dictionaries | b (entries: validate/name_tree.rs:1066 and :1120) / **fixed** (write-back, to the table's `Held`: the new `/Names` object, `ENTRY_BYTES` (model/names.rs:115); the hex `/Limits` (:172); the hex keys and value copies of a leaf's `/Names` (:186); `ENTRY_BYTES` and the dictionary of each new kid object (:200); the root copy registered in `/Names` (:216)) |
 | model/xref.rs:767, :784 | stream dictionary copies returned to the decoder | r (model/xref.rs:997, in a pass; t outside one); buffers shared |
 | model/xref.rs:428, :465, :481, :955 | table inserts | b (`ENTRY_BYTES`, and the object's parse charge) |
-| validate/name_tree.rs:1059 | the `/Names` value copy (a direct array) | **fixed**: charged before the clone |
-| validate/name_tree.rs:1070 | the working copy of the `/Names` array and the copy that is stored back | **fixed**: twice the array, before the clone |
-| validate/name_tree.rs:1077 (and :1081 `nd.set`, :1041 `append_to_names`) | the array copy the node keeps, its entries (decoded and raw key, value) and their `Vec` | **fixed**: 4 times the array, to the table's `Held`, since the tree lives in `x.names` |
-| validate/name_tree.rs:1215 `Node::new(d.clone())` | the node's dictionary, kept in `x.names` | **fixed**: to the table's `Held` |
-| validate/object.rs:96 (`resolve_entry`, behind every `validate_*_entry`), :969, :1033, :1106, :1125, and the `dereference_*(..)?.cloned()` / `d.find(..).cloned()` copies: name_tree.rs 38 more sites, form.rs 34, action.rs 23, struct_tree.rs 21, page.rs 21, mod.rs 21, font.rs 16, file_spec.rs 16, annotation.rs 16, xobject.rs 11, media.rs 11, colorspace.rs 10, shading.rs 9, outline.rs 9, optional_content.rs 8, extgstate.rs 8, destination.rs 7, xmp.rs 6, three_d.rs 6, thread.rs 5, number_tree.rs 4, metadata.rs 4, pattern.rs 3, property.rs 2, info.rs 1, function.rs 1 | validation's per-frame copies of the object or entry being validated | r (validate/mod.rs:166), except validate/page.rs:1459, :1790-1808 (the page root and `Kids`), which are b as well |
-| validate/annotation.rs:2156, :2169, :2182, :2250-2270 | the annotation copy being validated; the `Annotation` records kept in `vstate.page_annots` | r (validate/mod.rs:166) / **fixed**: per entry, its record, its `ind_refs` slot and its slot in the cleaned array the page stores, each `Vec` at up to twice its count (`ANNOT_RECORD_BYTES`), plus the dictionary of a direct annotation, to the table's `Held` (validate/annotation.rs:2265) |
-| validate/form.rs:364, :388; validate/media.rs:1418-1440; validate/mod.rs:243, :497; validate/info.rs:81; validate/metadata.rs:123-157 | signature cache; rendition reference sets; catalog XMP; the named destinations dictionary (`vstate.dests`); info keys; XMP creator and producer | **fixed**, to the table's `Held` unless noted: `SIG_BYTES` per new signature (validate/form.rs:395); 2 references per `Annots` element to the pass's `Validator::held`, released when the pass ends (validate/media.rs:1432); the parse of the XMP (`parse_xmp`, validate/xmp.rs: the element stack, the name space map, the token's names, attributes and text, the list entries and strings, all charged before they are built, released when the parse returns, and the cancel flag checked at every token), then `XmpMeta::copy_bytes` (validate/mod.rs:256); `dict_copy_bytes` of `/Dests` (validate/mod.rs:513); key (3 bytes per byte, for `lossy`), value and entry of each property (validate/info.rs:83); the working copy of the XMP for the call (validate/metadata.rs:132), and the joined title, author and subject, creator, producer and keyword list (:133) |
+| validate/name_tree.rs:1102 | the `/Names` value copy (a direct array) | **fixed**: charged before the clone |
+| validate/name_tree.rs:1113 | the working copy of the `/Names` array and the copy that is stored back | **fixed**: twice the array, before the clone |
+| validate/name_tree.rs:1120 (and :1124 `nd.set`, :1075 `names.push`) | the array copy the node keeps, its entries' values and their `Vec` | **fixed**: 4 times the array, to the table's `Held`, since the tree lives in `x.names` |
+| validate/name_tree.rs:1253 `Node::new(d.clone())` | the node's dictionary, kept in `x.names` | **fixed**: to the table's `Held` |
+| validate/name_tree.rs:1060 | a key that is a reference: the string takes its place in the stored array, in its object and in the node's copy | **fixed**: 3 times the string, to the table's `Held`, before the first clone |
+| validate/name_tree.rs:1066, :1083, :1187 | the key as text (up to 3 bytes per byte) and as bytes in each entry; the first and last key of each node, a leaf or not | **fixed**: their real size, to the table's `Held`. The conversion is charged before it, see object/text.rs |
+| object/text.rs `string_or_hex_literal_charged`, behind `dereference_string_or_hex_literal`, `validate_string_entry` and the name tree keys | the unescaped bytes and the text of one string, while it is converted | **fixed**: its length, and 1 or 3 times its bytes (3 if one is not ASCII), before the text is made |
+| validate/form.rs:1056 `WidgetIndex` | the references, appearances and rectangles of the widget annotations, for the match of form fields | **fixed**: each set and map slot twice and the text of the rectangle, to a `Held` of its own, released when the match ends |
+| validate/xobject.rs:1268 `images_validated` | the image streams that validated in this pass | **fixed**: 48 bytes each, to the pass's `Validator::held` |
+| validate/object.rs:96 (`resolve_entry`, behind every `validate_*_entry`), :969, :1033, :1106, :1125, and the `dereference_*(..)?.cloned()` / `d.find(..).cloned()` copies: name_tree.rs 38 more sites, form.rs 34, action.rs 23, struct_tree.rs 21, page.rs 21, mod.rs 21, font.rs 16, file_spec.rs 16, annotation.rs 16, xobject.rs 11, media.rs 11, colorspace.rs 10, shading.rs 9, outline.rs 9, optional_content.rs 8, extgstate.rs 8, destination.rs 7, xmp.rs 6, three_d.rs 6, thread.rs 5, number_tree.rs 4, metadata.rs 4, pattern.rs 3, property.rs 2, info.rs 1, function.rs 1 | validation's per-frame copies of the object or entry being validated | r (validate/mod.rs:212), except validate/page.rs:1490, :1821-1839 (the page root and `Kids`), which are b as well |
+| validate/annotation.rs:2199, :2212, :2225, :2293-2313 | the annotation copy being validated; the `Annotation` records kept in `vstate.page_annots` | r (validate/mod.rs:212) / **fixed**: per entry, its record, its `ind_refs` slot and its slot in the cleaned array the page stores, each `Vec` at up to twice its count (`ANNOT_RECORD_BYTES`), plus the dictionary of a direct annotation, to the table's `Held` (validate/annotation.rs:2308) |
+| validate/form.rs:366, :390; validate/media.rs:1422-1444; validate/mod.rs:289, :544; validate/info.rs:84-114; validate/metadata.rs:114-182 | signature cache; rendition reference sets; catalog XMP; the named destinations dictionary (`vstate.dests`); info keys and texts; XMP creator and producer; the keyword list | **fixed**, to the table's `Held` unless noted: `SIG_BYTES` per new signature (validate/form.rs:397); 2 references per `Annots` element to the pass's `Validator::held`, released when the pass ends (validate/media.rs:1435); the parse of the XMP (`parse_xmp`, validate/xmp.rs: the element stack, the name space map, the token's names, attributes and text, the list entries and strings, all charged before they are built, released when the parse returns, and the cancel flag checked at every token), then `XmpMeta::copy_bytes` (validate/mod.rs:302); `dict_copy_bytes` of `/Dests` (validate/mod.rs:560); key (3 bytes per byte, for `lossy`), value and entry of each property (validate/info.rs:85); the text of each other info entry (:104, :114); the working copy of the XMP for the call (validate/metadata.rs:143), and the joined title, author and subject, creator and producer (:144); the text and a B-tree slot of each new keyword (:120) |
 | optimize/frame.rs:64-75 | the path of a walk location | a (bound by the depth) |
 | optimize/frame.rs:207-225; optimize/mod.rs:409-416, :526, :535, :1552-1567 | dictionary key lists; page font and image sets; `Kids` copies | b |
 | optimize/mod.rs:307, :481, :489, :650, :730, :838; optimize/font_name.rs:80-93 | the font or image dictionary being compared or registered | r (optimize/mod.rs:416) |

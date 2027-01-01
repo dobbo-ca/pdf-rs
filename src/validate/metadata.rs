@@ -107,10 +107,20 @@ pub fn catalog_meta_data(
 
 /// `populateKeywordList` and the loop of `validateKeywords`: the keywords of `keywords`, split
 /// at `,`, `;` and `\r`, trimmed, go into the keyword list of the document.
-pub fn add_keywords(x: &mut XRefTable, keywords: &str) {
+///
+/// # Errors
+/// [`Error::Alloc`] for what the list keeps.
+pub fn add_keywords(x: &mut XRefTable, keywords: &str) -> Result<(), Error> {
     for s in keywords.split([',', ';', '\r']).filter(|s| !s.is_empty()) {
-        x.keyword_list.insert(s.trim().to_string());
+        let s = s.trim();
+        if x.keyword_list.contains(s) {
+            continue;
+        }
+        // Kept for the table's life: the text and its `String`, in a B-tree about half full.
+        x.held.grow_by((s.len() + 3 * size_of::<String>()) as u64)?;
+        x.keyword_list.insert(s.to_string());
     }
+    Ok(())
 }
 
 /// `validateRootMetadata`: the document properties of the XMP packet found by
@@ -128,13 +138,10 @@ pub fn validate_root_metadata(
         return Ok(());
     };
     // The working copy, and what the table keeps of it: the joined title, author and subject, the
-    // creator and the producer (at most the copy), and the keyword list (a `String` per keyword,
-    // in a B-tree about half full, and a keyword takes 2 bytes of the text but the last).
+    // creator and the producer (at most the copy). `add_keywords` charges the keyword list.
     let n = meta.copy_bytes();
-    let keyword_list =
-        (meta.rdf.description.keywords.len() as u64 + 2) * size_of::<String>() as u64;
     let _copy = v.x.mem().charge(n)?;
-    v.x.held.grow_by(n + keyword_list)?;
+    v.x.held.grow_by(n)?;
     let Some(meta) = v.x.vstate.catalog_xmp_meta.clone() else {
         return Ok(());
     };
@@ -172,7 +179,5 @@ pub fn validate_root_metadata(
         x.producer = d.producer.clone();
     }
 
-    add_keywords(x, &d.keywords);
-
-    Ok(())
+    add_keywords(x, &d.keywords)
 }

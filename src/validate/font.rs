@@ -16,7 +16,6 @@
 //! * A null coordinate in a direct `FontBBox` is not repaired in the stored descriptor (a
 //!   `FontBBox` that is a reference is, by `validate_rectangle_entry`).
 
-use super::Validator;
 use super::metadata::validate_metadata;
 use super::object::{
     OPTIONAL, REQUIRED, array_cardinality_error, object_context, validate_array_entry,
@@ -26,11 +25,13 @@ use super::object::{
 };
 use super::page::validate_resource_dict;
 use super::xobject::persist_stream_entries;
+use super::{Validator, check_cancel};
 use crate::error::{Error, Sentinel};
 use crate::model::{Entry, EntryObject, Version, XRefTable};
 use crate::object::text::string_literal_to_string;
 use crate::object::{Dict, Object, Ref, StreamDict};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
 /// A failure of a font validator, and the font name Go returns with it (empty if it returns
 /// none).
@@ -604,6 +605,7 @@ fn validate_cid_to_gid_map(x: &mut XRefTable, o: &Object) -> Result<(), Error> {
 /// `validateCIDFontGlyphWidths`: the `W` and `W2` arrays hold numbers and number arrays.
 fn validate_cid_font_glyph_widths(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     dict_name: &str,
     entry_name: &str,
@@ -616,7 +618,13 @@ fn validate_cid_font_glyph_widths(
         return Ok(());
     };
 
+    let mut seen = BTreeSet::new();
     for (i, raw) in a.iter().enumerate() {
+        check_cancel(cancel)?;
+        // One array can name the same widths many times.
+        if matches!(raw, Object::Ref(r) if !seen.insert(r.num)) {
+            continue;
+        }
         let o = x
             .dereference(raw)
             .map_err(|e| e.context(format!("{dict_name}.{entry_name}[{i}]: dereference")))?
@@ -655,7 +663,7 @@ fn validate_cid_system_info_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Erro
 }
 
 /// `validateCIDFontDict` (9.7.4).
-fn validate_cid_font_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
+fn validate_cid_font_dict(x: &mut XRefTable, cancel: &AtomicBool, d: &Dict) -> Result<(), Error> {
     let dict_name = "CIDFontDict";
 
     // Type, required, name
@@ -705,7 +713,7 @@ fn validate_cid_font_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
     validate_integer_entry(x, d, dict_name, "DW", OPTIONAL, Version::V10, None)?;
 
     // W, optional, array
-    validate_cid_font_glyph_widths(x, d, dict_name, "W", OPTIONAL, Version::V10)?;
+    validate_cid_font_glyph_widths(x, cancel, d, dict_name, "W", OPTIONAL, Version::V10)?;
 
     // DW2, optional, array of two numbers: the default metrics for vertical writing.
     validate_number_array_entry(
@@ -719,7 +727,7 @@ fn validate_cid_font_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
     )?;
 
     // W2, optional, array
-    validate_cid_font_glyph_widths(x, d, dict_name, "W2", OPTIONAL, Version::V10)?;
+    validate_cid_font_glyph_widths(x, cancel, d, dict_name, "W2", OPTIONAL, Version::V10)?;
 
     // CIDToGIDMap, stream or (name /Identity)
     if let Some(o) = d.find(b"CIDToGIDMap") {
@@ -732,6 +740,7 @@ fn validate_cid_font_dict(x: &mut XRefTable, d: &Dict) -> Result<(), Error> {
 /// `validateDescendantFonts`: a one-element array holding a CID font dictionary.
 fn validate_descendant_fonts(
     x: &mut XRefTable,
+    cancel: &AtomicBool,
     d: &Dict,
     font_dict_name: &str,
     required: bool,
@@ -767,7 +776,7 @@ fn validate_descendant_fonts(
         Err(e) => return Err(e.context(format!("{context}: dereference dict"))),
     };
 
-    validate_cid_font_dict(x, &d1).map_err(|e| e.context(context))
+    validate_cid_font_dict(x, cancel, &d1).map_err(|e| e.context(context))
 }
 
 /// `cMapTraversal`: the CMap chain of a Type 0 font (the CMaps that `UseCMap` refers to).
@@ -813,7 +822,7 @@ impl CMapTraversal {
                 return Ok(());
             }
         };
-        v.x.check_recursion_depth("CMap chain", depth)?;
+        let _level = v.enter_level("CMap chain", depth)?;
 
         let c_map_obj_nr = match &raw {
             Object::Ref(r) => r.num,
@@ -940,7 +949,10 @@ fn validate_type0_font_dict(v: &mut Validator<'_>, d: &Dict) -> FontResult<Vec<u
 
     // DescendantFonts: one-element array specifying the CIDFont dictionary that is the
     // descendant of this Type 0 font, required.
-    if validate_descendant_fonts(v.x, d, dict_name, REQUIRED).is_err() {
+    if let Err(e) = validate_descendant_fonts(v.x, v.cancel, d, dict_name, REQUIRED) {
+        if e.is_fatal() {
+            return Err(e.into());
+        }
         return Err(FontErr {
             name: font_name,
             err: missing_font(),
@@ -1012,7 +1024,12 @@ fn validate_type1_font_dict(x: &mut XRefTable, d: &Dict) -> Result<Vec<u8>, Erro
 
 /// `validateCharProcsDict`: not required in relaxed validation. Go returns at once if the entry
 /// does not validate (the dictionary it returns is nil then), so a failure is no error.
-fn validate_char_procs_dict(x: &mut XRefTable, d: &Dict, since: Version) -> Result<(), Error> {
+fn validate_char_procs_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    d: &Dict,
+    since: Version,
+) -> Result<(), Error> {
     let Ok(Some(d1)) =
         validate_dict_entry(x, d, "type3FontDict", "CharProcs", OPTIONAL, since, None)
     else {
@@ -1020,6 +1037,7 @@ fn validate_char_procs_dict(x: &mut XRefTable, d: &Dict, since: Version) -> Resu
     };
 
     for (key, value) in d1.iter() {
+        check_cancel(cancel)?;
         x.dereference_stream_dict(value)
             .map_err(|e| e.context(format!("CharProcs entry {}", lossy(key))))?;
     }
@@ -1048,7 +1066,7 @@ fn validate_type3_font_dict(v: &mut Validator<'_>, d: &Dict) -> Result<(), Error
     )?;
 
     // CharProcs, required, dict
-    validate_char_procs_dict(v.x, d, Version::V10)?;
+    validate_char_procs_dict(v.x, v.cancel, d, Version::V10)?;
 
     // Encoding, required, name or dict
     validate_font_encoding(v.x, d, dict_name, REQUIRED)?;
@@ -1150,6 +1168,7 @@ fn check_font_ind_ref_validation_state(x: &mut XRefTable, r: Ref) -> Result<bool
 /// dereference is a missing font in relaxed validation.
 fn dereference_font_dict(x: &mut XRefTable, r: Ref) -> Result<Dict, Error> {
     match x.dereference_dict_ref(r) {
+        Err(e) if e.is_fatal() => Err(e.context("font: dereference dict")),
         Err(e) => Err(missing_font().context(format!("font: dereference dict: {e}"))),
         Ok(None) => Err(missing_font().context("font: missing dict")),
         Ok(Some(d)) => Ok(d.clone()),
@@ -1234,14 +1253,22 @@ fn is_encoding_dict(x: &mut XRefTable, o: &Object) -> bool {
 }
 
 /// `isMisplacedEncodingResourceDict`: an `Encoding` entry that holds only encoding dictionaries.
-fn is_misplaced_encoding_resource_dict(x: &mut XRefTable, id: &[u8], o: &Object) -> bool {
+fn is_misplaced_encoding_resource_dict(
+    x: &mut XRefTable,
+    cancel: &AtomicBool,
+    id: &[u8],
+    o: &Object,
+) -> bool {
     if id != b"Encoding" {
         return false;
     }
     let Ok(Some(d)) = x.dereference_dict(o).map(|d| d.cloned()) else {
         return false;
     };
-    !d.is_empty() && d.0.values().all(|o| is_encoding_dict(x, o))
+    !d.is_empty()
+        && d.0
+            .values()
+            .all(|o| check_cancel(cancel).is_ok() && is_encoding_dict(x, o))
 }
 
 /// `validateFontResources`: the font resource dictionary `d` is changed in place.
@@ -1259,7 +1286,7 @@ fn validate_font_resources(v: &mut Validator<'_>, d: &mut Dict) -> Result<(), Er
         let Some(mut obj) = d.0.get(&id).cloned() else {
             continue;
         };
-        if is_misplaced_encoding_resource_dict(v.x, &id, &obj) {
+        if is_misplaced_encoding_resource_dict(v.x, v.cancel, &id, &obj) {
             d.delete(&id);
             continue;
         }

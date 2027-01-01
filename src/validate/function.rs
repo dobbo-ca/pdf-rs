@@ -578,7 +578,7 @@ pub fn validate_function_traversal(
     depth: u64,
 ) -> Result<(), Error> {
     v.check()?;
-    v.x.check_recursion_depth("function graph", depth)?;
+    let _level = v.enter_level("function graph", depth)?;
     let function_obj_nr = function_object_identity(o);
     t.enter(function_obj_nr, Sentinel::FunctionCycle)?;
     let r = validate_entered(v, t, o, function_obj_nr, depth);
