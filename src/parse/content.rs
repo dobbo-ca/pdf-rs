@@ -348,12 +348,26 @@ fn skip_bi_color_space_name<'a>(s: &'a [u8], prn: &mut Names) -> Result<&'a [u8]
     Ok(&s[i..])
 }
 
+/// [`trim_left_space`] in front of the filter of an inline image. The caller goes on inside the
+/// comments skipped here, so `behind` keeps how many bytes of the content follow them: a later call
+/// that starts in one of those comments ends at the same place, without reading them again.
+fn trim_filter_space<'a>(s: &'a [u8], behind: &mut usize) -> &'a [u8] {
+    let s = trim_ws(s);
+    if !s.starts_with(b"%") {
+        return s;
+    }
+    if !(1..s.len()).contains(behind) {
+        *behind = trim_left_space(s, false).0.len();
+    }
+    &s[s.len() - *behind..]
+}
+
 /// `firstInlineImageFilter`: the name of the first filter of an inline image, empty if there is
-/// none.
-fn first_inline_image_filter(s: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut s = trim_left_space(s, false).0;
+/// none. `behind` is [`InlineImageState::behind`].
+fn first_inline_image_filter(s: &[u8], behind: &mut [usize; 2]) -> Result<Vec<u8>, Error> {
+    let mut s = trim_filter_space(s, &mut behind[0]);
     if s.starts_with(b"[") {
-        s = trim_left_space(&s[1..], false).0;
+        s = trim_filter_space(&s[1..], &mut behind[1]);
         if s.starts_with(b"]") {
             return Ok(Vec::new());
         }
@@ -379,6 +393,8 @@ fn inline_image_length(s: &[u8], previous: Option<i64>) -> Result<i64, Error> {
 struct InlineImageState {
     first_filter: Vec<u8>,
     length: Option<i64>,
+    /// For [`trim_filter_space`], in front of the filter and of the first filter of an array.
+    behind: [usize; 2],
 }
 
 fn skip_bi_entry<'a>(
@@ -398,7 +414,9 @@ fn skip_bi_entry<'a>(
             }
         }
         b"CS" | b"ColorSpace" => return skip_bi_color_space_name(&s[i..], prn),
-        b"F" | b"Filter" => state.first_filter = first_inline_image_filter(&s[i..])?,
+        b"F" | b"Filter" => {
+            state.first_filter = first_inline_image_filter(&s[i..], &mut state.behind)?;
+        }
         _ => {}
     }
     Ok(&s[i..])
@@ -1137,5 +1155,21 @@ mod tests {
             "/CS0 cs1 /Im2 Do",
             &[("ColorSpace", &["CS0"]), ("XObject", &["Im2"])],
         );
+    }
+
+    // Every `/F` looks behind the same long comment for its filter; the comment is read once.
+    #[test]
+    fn filters_inside_one_comment_take_linear_time() {
+        for filter in ["/F %", "/F[%"] {
+            let content = [
+                b"BI ".as_slice(),
+                filter.repeat(200_000).as_bytes(),
+                b"\n/Fl ID x EI /Im1 Do",
+            ]
+            .concat();
+            let start = std::time::Instant::now();
+            check_mode(&content, &[("XObject", &["Im1"])], false);
+            assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        }
     }
 }
