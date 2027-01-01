@@ -24,6 +24,7 @@ use crate::ledger::{Held, Mem};
 use crate::model::resources::PageResourceNames;
 use crate::object::string::decode_name;
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const HEX_LITERAL_CORRUPT: &str = "parse: corrupt hex literal";
@@ -348,31 +349,56 @@ fn skip_bi_color_space_name<'a>(s: &'a [u8], prn: &mut Names) -> Result<&'a [u8]
     Ok(&s[i..])
 }
 
-/// [`trim_left_space`] in front of the filter of an inline image. The caller goes on inside the
-/// comments skipped here, so `behind` keeps how many bytes of the content follow them: a later call
-/// that starts in one of those comments ends at the same place, without reading them again.
-fn trim_filter_space<'a>(s: &'a [u8], behind: &mut usize) -> &'a [u8] {
-    let s = trim_ws(s);
-    if !s.starts_with(b"%") {
-        return s;
-    }
-    if !(1..s.len()).contains(behind) {
-        *behind = trim_left_space(s, false).0.len();
-    }
-    &s[s.len() - *behind..]
+/// What the last filter entry that led to a comment found. The caller goes on inside the comments
+/// that were skipped, and a later entry that leads into the same run of comments ends at the same
+/// place, so it has the same filter.
+#[derive(Default)]
+struct CommentFilter {
+    /// The run, as how many bytes of the content are left at each place in it.
+    left: Range<usize>,
+    filter: &'static [u8],
 }
 
-/// `firstInlineImageFilter`: the name of the first filter of an inline image, empty if there is
-/// none. `behind` is [`InlineImageState::behind`].
-fn first_inline_image_filter(s: &[u8], behind: &mut [usize; 2]) -> Result<Vec<u8>, Error> {
-    let mut s = trim_filter_space(s, &mut behind[0]);
-    if s.starts_with(b"[") {
-        s = trim_filter_space(&s[1..], &mut behind[1]);
-        if s.starts_with(b"]") {
-            return Ok(Vec::new());
-        }
+/// `firstInlineImageFilter`: the short name of the first filter of an inline image if it is an
+/// [`ascii_filter`], else empty: nothing asks for the others. `seen` is [`InlineImageState::seen`].
+fn first_inline_image_filter(
+    s: &[u8],
+    seen: &mut [CommentFilter; 2],
+) -> Result<&'static [u8], Error> {
+    let mut s = trim_ws(s);
+    let mut array = s.starts_with(b"[");
+    if array {
+        s = trim_ws(&s[1..]);
     }
-    parse_name(&mut s).map_err(|_| err_bi_expression_corrupt())
+    let comment = s.starts_with(b"%");
+    let seen = &mut seen[usize::from(array)];
+    if comment && seen.left.contains(&s.len()) {
+        return Ok(seen.filter);
+    }
+    let start = s.len();
+    s = trim_left_space(s, false).0;
+    let end = s.len();
+    if !array && s.starts_with(b"[") {
+        array = true;
+        s = trim_left_space(&s[1..], false).0;
+    }
+    let filter = if array && s.starts_with(b"]") {
+        EMPTY
+    } else {
+        let name = parse_name(&mut s).map_err(|_| err_bi_expression_corrupt())?;
+        match name.as_slice() {
+            b"ASCII85Decode" | b"A85" => b"A85",
+            b"ASCIIHexDecode" | b"AHx" => b"AHx",
+            _ => EMPTY,
+        }
+    };
+    if comment {
+        *seen = CommentFilter {
+            left: end + 1..start + 1,
+            filter,
+        };
+    }
+    Ok(filter)
 }
 
 fn inline_image_length(s: &[u8], previous: Option<i64>) -> Result<i64, Error> {
@@ -391,10 +417,10 @@ fn inline_image_length(s: &[u8], previous: Option<i64>) -> Result<i64, Error> {
 
 #[derive(Default)]
 struct InlineImageState {
-    first_filter: Vec<u8>,
+    first_filter: &'static [u8],
     length: Option<i64>,
-    /// For [`trim_filter_space`], in front of the filter and of the first filter of an array.
-    behind: [usize; 2],
+    /// For a comment in front of the filter, and one in front of the first filter of an array.
+    seen: [CommentFilter; 2],
 }
 
 fn skip_bi_entry<'a>(
@@ -415,7 +441,7 @@ fn skip_bi_entry<'a>(
         }
         b"CS" | b"ColorSpace" => return skip_bi_color_space_name(&s[i..], prn),
         b"F" | b"Filter" => {
-            state.first_filter = first_inline_image_filter(&s[i..], &mut state.behind)?;
+            state.first_filter = first_inline_image_filter(&s[i..], &mut state.seen)?;
         }
         _ => {}
     }
@@ -438,7 +464,7 @@ fn skip_bi(l: &mut &[u8], prn: &mut Names, relaxed: bool, pdf20: bool) -> Result
             if pdf20 && !relaxed && state.length.is_none() {
                 return Err(err_bi_expression_corrupt());
             }
-            let i = lookup_ei(s, relaxed, &state.first_filter, state.length)?;
+            let i = lookup_ei(s, relaxed, state.first_filter, state.length)?;
             s = &s[i + 2..];
             break;
         }
@@ -1157,19 +1183,41 @@ mod tests {
         );
     }
 
-    // Every `/F` looks behind the same long comment for its filter; the comment is read once.
+    // Every `/F` looks behind the same long comment for its filter; what is there is read once.
     #[test]
     fn filters_inside_one_comment_take_linear_time() {
-        for filter in ["/F %", "/F[%"] {
-            let content = [
-                b"BI ".as_slice(),
-                filter.repeat(200_000).as_bytes(),
-                b"\n/Fl ID x EI /Im1 Do",
-            ]
-            .concat();
+        let n = 100_000;
+        for (filter, behind) in [
+            ("/F %", "/Fl".to_string()),
+            ("/F [%", "/Fl".to_string()),
+            ("/F %", format!("/{}", "A".repeat(4 * n))),
+            ("/F %", format!("[{}/Fl", " ".repeat(4 * n))),
+            ("/F %", format!("[%{}\n/Fl", "x".repeat(4 * n))),
+            ("/F %/F /Fl ", format!("/{}", "A".repeat(4 * n))),
+        ] {
+            let content = format!("BI {}\n{behind} ID x EI /Im1 Do", filter.repeat(n));
             let start = std::time::Instant::now();
-            check_mode(&content, &[("XObject", &["Im1"])], false);
+            let got = parse_content(content.as_bytes(), false, false).unwrap();
             assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+            assert_eq!(kinds(&got), expected(&[("XObject", &["Im1"])]));
         }
+    }
+
+    // The entries inside a comment get the filter behind it, each from its own context.
+    #[test]
+    fn filters_inside_a_comment() {
+        // The last `/F` is the one behind the comment, not the `/A85` in it.
+        check(
+            "BI /F %/F /A85 /F %\n/Fl ID x EI /Im1 Do",
+            &[("XObject", &["Im1"])],
+        );
+        check(
+            "BI /F %/F /Fl /F %\n/A85 ID x EI ~> EI /Im1 Do",
+            &[("XObject", &["Im1"])],
+        );
+        // `/F [` in the first comment leads to the second `[`, which is not a name.
+        corrupt_bi(b"BI /F %/F [%\n[%x\n/Fl ID x EI", false, false);
+        // An empty array is only a filter behind a `[`.
+        corrupt_bi(b"BI /F [%/F %\n] ID x EI", false, false);
     }
 }
