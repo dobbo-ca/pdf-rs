@@ -14,8 +14,8 @@ use super::repair::bypass_xref_section;
 use super::stream::load_stream_dict;
 use super::xref::materialize_direct_info_dict;
 use super::{
-    ReadCx, bootstrap_integer_entry, dereferenced_dict, err_corrupt_xref_stream, parse_object_at,
-    read_info,
+    ReadCx, bootstrap_integer_entry, dereferenced_dict, ends_call, err_corrupt_xref_stream,
+    parse_object_at, read_info,
 };
 use crate::crypto::{
     authenticate, classify_encryption_dictionary_error, supported_encryption,
@@ -190,10 +190,8 @@ fn unrecoverable_object_read_error(e: &Error) -> bool {
         || e.is(Sentinel::ObjectReadBudget)
         || e.is_limit_exceeded()
         || e.is(Sentinel::CircularRef)
-        || matches!(
-            e.root(),
-            Error::Cancelled | Error::Alloc { .. } | Error::OutOfMemory | Error::Panic(_)
-        )
+        || ends_call(e)
+        || matches!(e.root(), Error::Panic(_))
 }
 
 /// `dereferenceAndLoad`: parses the object of entry `obj_nr` and, for a stream, loads its

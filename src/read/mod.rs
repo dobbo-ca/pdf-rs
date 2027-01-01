@@ -119,6 +119,15 @@ impl From<Error> for ObjFail {
     }
 }
 
+/// Whether `e` says that the call cannot go on, and nothing about the file: no object is skipped
+/// and no table is repaired because of it. Go has no such errors from here but the cancel.
+pub(crate) fn ends_call(e: &Error) -> bool {
+    matches!(
+        e.root(),
+        Error::Cancelled | Error::Alloc { .. } | Error::OutOfMemory
+    )
+}
+
 // ---------------------------------------------------------------------------------------------
 // Byte helpers (Go's strings functions on the bytes of a line)
 

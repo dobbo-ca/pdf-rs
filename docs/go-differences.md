@@ -70,6 +70,13 @@ to match yet.
 - `max_recursion_depth` above 256 (`config::MAX_RECURSION_DEPTH_CEILING`, the parser's `MAX_NESTING`) acts as 256,
   because the native recursions (page tree, outlines, number trees, forms, optimize, write) share a fixed stack
   where Go's grows. The error stays `Sentinel::MaxRecursionDepth`. The defaults are unaffected.
+- A stream read without a length charges the object read budget for every byte up to `endstream`.
+  Go charges the data without the end of line bytes at its end, so a stream of newlines costs
+  nothing each time it is read. `max_stream_total_bytes` counts as Go does.
+- The repair of a cross-reference table ends at the first `object read budget exceeded`. Go skips
+  that object and scans on, and the read fails with the same error later.
+- `Error::Alloc`, `Error::OutOfMemory` and `Error::Cancelled` never start a repair: it cannot find
+  the objects in object streams, so they would be lost without an error.
 - Go's cumulative decode budget counts slice capacity, not length. pdf-rs models Go's capacity
   (`src/gocap.rs`: `bytes.Buffer` growth, `roundupsize`) so the same stream trips the same limit.
 

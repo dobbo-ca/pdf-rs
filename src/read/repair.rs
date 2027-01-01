@@ -8,10 +8,10 @@ use super::xref::{
 };
 use super::xrefstm::parse_xref_stream;
 use super::{
-    ChargedBuf, ObjFail, PosReader, ReadCx, contains, dereferenced_object, err_corrupt_header,
-    err_postscript_input, find, find_any, go_fields, go_trim_space, has_post_script_header,
-    is_missing_scanner_line, new_repair_scanner, object, read_info, resolve_object, stream, to_i64,
-    trim_left,
+    ChargedBuf, ObjFail, PosReader, ReadCx, contains, dereferenced_object, ends_call,
+    err_corrupt_header, err_postscript_input, find, find_any, go_fields, go_trim_space,
+    has_post_script_header, is_missing_scanner_line, new_repair_scanner, object, read_info,
+    resolve_object, stream, to_i64, trim_left,
 };
 use crate::error::{Error, Sentinel};
 use crate::model::{Context, Entry, EntryObject, Version, XRefTable};
@@ -252,8 +252,8 @@ pub fn parse_and_load(
 /// object that has an `endobj` is skipped.
 ///
 /// # Errors
-/// The errors of [`parse_and_load`] when the object has no `endobj` in its buffer, and a
-/// negative offset.
+/// The errors of [`parse_and_load`] when the object has no `endobj` in its buffer or the read
+/// cannot go on, and a negative offset.
 pub fn process_object<'a>(
     rcx: &mut ReadCx<'a>,
     ctx: &mut Context,
@@ -263,7 +263,8 @@ pub fn process_object<'a>(
 ) -> Result<(Scanner<'a>, bool), Error> {
     let mut within_obj = true;
     if let Err(f) = parse_and_load(rcx, ctx, line, offset, incr) {
-        if f.end_ind < 0 {
+        // A spent read budget, a cancel or an allocation that was refused is no malformed object.
+        if f.end_ind < 0 || f.err.is(Sentinel::ObjectReadBudget) || ends_call(&f.err) {
             return Err(f.err);
         }
         // Relaxed: skip the malformed object.
@@ -453,7 +454,8 @@ pub fn discard_pre_encryption_objects(ctx: &mut Context) {
 /// section, meaning no incremental updates.
 ///
 /// # Errors
-/// `was_err` itself if it is a decode limit error, the scanner errors, the errors of
+/// `was_err` itself if it is a decode limit error, a cancel or an allocation that was refused (a
+/// repair finds no object in an object stream), the scanner errors, the errors of
 /// [`process_object`] that are not skipped, [`Error::Cancelled`].
 pub fn bypass_xref_section<'a>(
     rcx: &mut ReadCx<'a>,
@@ -462,7 +464,7 @@ pub fn bypass_xref_section<'a>(
     was_err: &Error,
     incr: i64,
 ) -> Result<(), Error> {
-    if was_err.is_decode_limit_exceeded() {
+    if was_err.is_decode_limit_exceeded() || ends_call(was_err) {
         return Err(was_err.clone());
     }
     ctx.xref.table.clear();
@@ -1326,5 +1328,18 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let mut rcx = ReadCx::new(input, &cancel, i64::MAX);
         assert_eq!(read_xref_table(&mut rcx, &mut ctx), Err(Error::Cancelled));
+    }
+
+    // `1 0 obj x` lines without an `endobj`: each object is read to the end of the input.
+    #[test]
+    fn a_spent_object_read_budget_ends_the_repair() {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        pdf.extend(b"1 0 obj x\n".repeat(100));
+        let mut ctx = ctx_for(&pdf, Limits::default());
+        let cancel = AtomicBool::new(false);
+        let mut rcx = ReadCx::new(&pdf, &cancel, 2 * pdf.len() as i64);
+        let was = Error::Corrupt("x".into());
+        let err = bypass_xref_section(&mut rcx, &mut ctx, 0, &was, 1).unwrap_err();
+        assert!(err.is(Sentinel::ObjectReadBudget), "{err}");
     }
 }
