@@ -11,7 +11,8 @@ to match yet.
   the trailer and reads the file as if it is not encrypted, so a write can drop `/Encrypt` and keep
   the ciphertext. pdf-rs refuses the file (`Error::UnsupportedEncryption`).
 - **An object number of 2^63 - 1.** A repair can find one. No number is left for a new object: Go's
-  next number wraps to a negative one. pdf-rs refuses the file (`Error::XRefObjectRange`).
+  next number wraps to a negative one. pdf-rs refuses the file (`Error::XRefObjectRange`), and also a
+  file with object 2^63 - 2 when a new object is added.
 
 ## Output
 

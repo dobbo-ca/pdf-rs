@@ -482,8 +482,8 @@ impl XRefTable {
     /// `InsertNew`: adds `entry` at the next object number, which is `size`, and grows `size`.
     ///
     /// # Errors
-    /// [`Error::Panic`] where Go dereferences a nil `Size`, [`Error::XRefObjectRange`] when no
-    /// object number is left.
+    /// [`Error::Panic`] where Go dereferences a nil `Size`; [`Error::XRefObjectRange`] if `size` can
+    /// not grow (Go wraps to a negative number).
     pub fn insert_new(&mut self, entry: Entry) -> Result<i64, Error> {
         let obj_nr = self.size.ok_or_else(nil_deref)?;
         let size = obj_nr.checked_add(1).ok_or(Error::XRefObjectRange)?;
@@ -1519,11 +1519,24 @@ mod tests {
         x.increment_ref_count(r(99));
         assert_eq!(x.find(3).unwrap().ref_count, 2);
 
-        // No number is left: the object that would be next is not overwritten.
+    }
+
+    // A file can hold object 9223372036854775807: there is no number for a new object, and the
+    // objects that are there are not replaced.
+    #[test]
+    fn insert_new_without_a_free_number() {
+        let mut x = table();
         x.size = Some(i64::MAX);
-        let err = x.insert_object(Object::Null).unwrap_err();
-        assert_eq!(err, Error::XRefObjectRange);
-        assert!(!x.exists(i64::MAX));
+        x.table.insert(i64::MAX, Entry::gen0(Object::Integer(1)));
+        assert_eq!(
+            x.insert_object(Object::Integer(2)),
+            Err(Error::XRefObjectRange)
+        );
+        assert!(matches!(
+            x.find(i64::MAX).unwrap().object,
+            Some(EntryObject::Obj(Object::Integer(1)))
+        ));
+        assert_eq!(x.size, Some(i64::MAX));
     }
 
     #[test]

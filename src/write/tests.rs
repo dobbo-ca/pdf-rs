@@ -550,18 +550,18 @@ fn undelete_takes_an_object_off_the_free_list() {
     x.table.insert(3, free(5, 2));
     x.table.insert(5, free(0, 1));
 
-    undelete_object(x, 3).unwrap();
+    undelete_objects(x, &BTreeMap::from([(3, 15)]), 1, &no_cancel()).unwrap();
     assert_eq!(x.table[&0].offset, Some(5));
     let e = &x.table[&3];
     assert!(!e.free && e.offset.is_none());
     assert_eq!(e.generation, Some(1));
 
     // An object that is not on the list stays as it is.
-    undelete_object(x, 9).unwrap();
+    undelete_objects(x, &BTreeMap::from([(9, 15)]), 1, &no_cancel()).unwrap();
     assert_eq!(x.table[&0].offset, Some(5));
 
     // The last object of the list.
-    undelete_object(x, 5).unwrap();
+    undelete_objects(x, &BTreeMap::from([(5, 15)]), 1, &no_cancel()).unwrap();
     assert_eq!(x.table[&0].offset, Some(0));
     assert_eq!(x.table[&5].generation, Some(0));
 }
@@ -573,8 +573,62 @@ fn undelete_gives_up_on_a_circular_free_list() {
     x.table.insert(0, Entry::free_head());
     x.table.get_mut(&0).unwrap().offset = Some(3);
     x.table.insert(3, free(3, 0));
-    let err = undelete_object(x, 9).unwrap_err();
+    let err = undelete_objects(x, &BTreeMap::from([(9, 15)]), 1, &no_cancel()).unwrap_err();
     assert_eq!(err, Error::Corrupt("free list is circular".into()));
+}
+
+// An entry on the free list that is in use is only an error in front of a null object, as in Go.
+#[test]
+fn undelete_stops_behind_the_last_null_object() {
+    let mut ctx = Context::new(0, Config::default()).unwrap();
+    let x = &mut ctx.xref;
+    x.table.insert(0, Entry::free_head());
+    x.table.get_mut(&0).unwrap().offset = Some(3);
+    x.table.insert(3, free(5, 0));
+    x.table.insert(5, Entry::gen0(Object::Integer(1)));
+    let written = BTreeMap::from([(3, 15), (5, 30), (9, 45)]);
+
+    undelete_objects(x, &written, 0, &no_cancel()).unwrap();
+    assert!(x.table[&3].free);
+    undelete_objects(x, &written, 1, &no_cancel()).unwrap();
+    assert!(!x.table[&3].free);
+    assert_eq!(x.table[&0].offset, Some(5));
+    let err = undelete_objects(x, &written, 1, &no_cancel()).unwrap_err();
+    assert!(err.to_string().contains("object #5 found, but not free"));
+}
+
+// A page that was deleted but is still a kid: validation puts a blank page at its number, which
+// stays on the free list.
+#[test]
+fn a_free_kid_is_written_as_a_blank_page() {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut xref = String::from("xref\n0 10\n0000000005 65535 f \n");
+    for (i, body) in [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R 9 0 R]/Count 2/MediaBox[0 0 100 100]>>",
+        "<</Type/Page/Parent 2 0 R/Resources<<>>>>",
+        "<</Producer(test)>>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        xref += &format!("{:010} 00000 n \n", pdf.len());
+        pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+    }
+    for next in [6, 7, 8, 9, 0] {
+        xref += &format!("{next:010} 00001 f \n");
+    }
+    let start = pdf.len();
+    pdf.extend(xref.bytes());
+    pdf.extend(
+        format!("trailer\n<</Size 10/Root 1 0 R/Info 4 0 R>>\nstartxref\n{start}\n%%EOF\n").bytes(),
+    );
+
+    let conf = Config::default();
+    let mut ctx = crate::api::read_and_validate(&pdf, &conf, &no_cancel()).unwrap();
+    let out = crate::api::write_context(&mut ctx, &WriteEnv::parity(), &no_cancel()).unwrap();
+    let ctx = crate::api::read_and_validate(&out, &conf, &no_cancel()).unwrap();
+    assert_eq!(ctx.xref.page_count, 2);
 }
 
 #[test]
@@ -591,6 +645,34 @@ fn a_null_object_is_written_and_undeleted() {
     let e = &ctx.xref.table[&6];
     assert!(!e.free);
     assert_eq!(ctx.xref.table[&0].offset, Some(0));
+}
+
+// References to objects that do not exist, beside many free objects: the free list is walked once,
+// not once for each of them.
+#[test]
+fn null_objects_walk_the_free_list_once() {
+    let n = 20_000;
+    let mut ctx = base_doc();
+    // 10..10 + n are free, 10 + n.. are not in the table; the last two free ones are referred to.
+    for i in 10..10 + n {
+        let next = if i + 1 < 10 + n { i + 1 } else { 0 };
+        ctx.xref.table.insert(i, free(next, 1));
+    }
+    ctx.xref.table.get_mut(&0).unwrap().offset = Some(10);
+    ctx.xref.size = Some(10 + n);
+    let refs = (8 + n..10 + 2 * n).map(rf).collect();
+    ctx.xref
+        .catalog_mut()
+        .unwrap()
+        .set(b"AF", Object::Array(refs));
+    let mut w = writer(&ctx);
+    let start = std::time::Instant::now();
+    write_objects(&mut ctx, &mut w, &no_cancel()).unwrap();
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+
+    let t = &ctx.xref.table;
+    assert_eq!(t[&(7 + n)].offset, Some(0));
+    assert!(t[&(7 + n)].free && !t[&(8 + n)].free && !t[&(9 + n)].free);
 }
 
 #[test]
