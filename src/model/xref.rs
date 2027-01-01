@@ -1518,7 +1518,6 @@ mod tests {
         x.increment_ref_count(r(3));
         x.increment_ref_count(r(99));
         assert_eq!(x.find(3).unwrap().ref_count, 2);
-
     }
 
     // A file can hold object 9223372036854775807: there is no number for a new object, and the

@@ -8,10 +8,10 @@ use super::xref::{
 };
 use super::xrefstm::parse_xref_stream;
 use super::{
-    ChargedBuf, ObjFail, PosReader, ReadCx, contains, dereferenced_object, ends_call,
-    err_corrupt_header, err_postscript_input, find, find_any, go_fields, go_trim_space,
-    has_post_script_header, is_missing_scanner_line, new_repair_scanner, object, read_info,
-    resolve_object, stream, to_i64, trim_left,
+    ChargedBuf, ObjFail, PosReader, ReadCx, contains, dereferenced_object, err_corrupt_header,
+    err_postscript_input, find, find_any, go_fields, go_trim_space, has_post_script_header,
+    is_missing_scanner_line, new_repair_scanner, object, read_info, resolve_object, stream, to_i64,
+    trim_left,
 };
 use crate::error::{Error, Sentinel};
 use crate::model::{Context, Entry, EntryObject, Version, XRefTable};
@@ -264,7 +264,7 @@ pub fn process_object<'a>(
     let mut within_obj = true;
     if let Err(f) = parse_and_load(rcx, ctx, line, offset, incr) {
         // A spent read budget, a cancel or an allocation that was refused is no malformed object.
-        if f.end_ind < 0 || f.err.is(Sentinel::ObjectReadBudget) || ends_call(&f.err) {
+        if f.end_ind < 0 || f.err.is(Sentinel::ObjectReadBudget) || f.err.is_fatal() {
             return Err(f.err);
         }
         // Relaxed: skip the malformed object.
@@ -464,7 +464,7 @@ pub fn bypass_xref_section<'a>(
     was_err: &Error,
     incr: i64,
 ) -> Result<(), Error> {
-    if was_err.is_decode_limit_exceeded() || ends_call(was_err) {
+    if was_err.is_decode_limit_exceeded() || was_err.is_fatal() {
         return Err(was_err.clone());
     }
     ctx.xref.table.clear();

@@ -2,6 +2,10 @@
 //! "Cancellation"). Each call runs on its own thread, the cancel flag is set a moment later, and
 //! the call must return soon after, whether it noticed the flag or had already finished.
 
+#[path = "common/pdf.rs"]
+mod common;
+
+use common::classic_pdf;
 use pdf::{Config, api};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,25 +36,6 @@ fn read_stops_when_cancelled(data: Vec<u8>) {
     });
 }
 
-/// `objects` (numbers 1.., the first is the catalog) behind a classic cross-reference table.
-fn classic_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
-    let mut f = b"%PDF-1.7\n".to_vec();
-    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for (i, o) in objects.iter().enumerate() {
-        table.push_str(&format!("{:010} 00000 n \n", f.len()));
-        f.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        f.extend_from_slice(o);
-        f.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = f.len();
-    table.push_str(&format!(
-        "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n",
-        objects.len() + 1
-    ));
-    f.extend_from_slice(table.as_bytes());
-    f
-}
-
 fn catalog() -> Vec<u8> {
     b"<</Type/Catalog/Pages 2 0 R>>".to_vec()
 }
@@ -77,14 +62,14 @@ fn repeated_stream_keywords_without_a_dictionary_end() {
     let mut body = b"<<".to_vec();
     body.resize(1 << 20, b' ');
     body.extend(b"stream ".repeat(140_000));
-    read_stops_when_cancelled(classic_pdf(&[catalog(), pages(), body]));
+    read_stops_when_cancelled(classic_pdf(&[catalog(), pages(), body], ""));
 }
 
 #[test]
 fn spaces_after_the_stream_keyword() {
     let mut body = b"<<>>stream".to_vec();
     body.resize(12 << 20, b' ');
-    read_stops_when_cancelled(classic_pdf(&[catalog(), pages(), body]));
+    read_stops_when_cancelled(classic_pdf(&[catalog(), pages(), body], ""));
 }
 
 #[test]
@@ -104,10 +89,10 @@ fn hint_stream_array_below_a_long_key() {
     body.extend_from_slice(b"[");
     body.extend(b"0 ".repeat(1_000_000));
     body.extend_from_slice(b"]>>stream\n\nendstream");
-    let before = classic_pdf(&[catalog(), pages()]);
+    let before = classic_pdf(&[catalog(), pages()], "");
     let at = find(&before, b"xref\n");
     let lin = format!("<</Linearized 1/H[{at} 1]>>").into_bytes();
-    read_stops_when_cancelled(classic_pdf(&[catalog(), pages(), body, lin]));
+    read_stops_when_cancelled(classic_pdf(&[catalog(), pages(), body, lin], ""));
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> usize {

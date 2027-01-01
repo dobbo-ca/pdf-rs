@@ -239,7 +239,7 @@ impl Error {
     }
 
     /// Whether the error says nothing about the document: the caller cancelled, or the memory
-    /// budget is used up. A validator that skips or removes an entry that is not valid must
+    /// budget is used up. What skips or removes an object that is not valid, or repairs a table, must
     /// return such an error, or the result has lost a good entry.
     pub(crate) fn is_fatal(&self) -> bool {
         matches!(

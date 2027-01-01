@@ -14,6 +14,10 @@
 //! Every `#[test]` holds `SERIAL`, because the allocator counters are global and the test
 //! harness would otherwise run several tests at once.
 
+#[path = "common/pdf.rs"]
+mod common;
+
+use common::classic_pdf;
 use pdf::crypto::{decrypt_key, validate_user_password};
 use pdf::model::EntryObject;
 use pdf::model::xref::Enc;
@@ -179,32 +183,6 @@ fn check(name: &str, what: &str, op: Op, data: &[u8], max_alloc: u64) {
 fn fixture(name: &str) -> Vec<u8> {
     let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
     fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
-}
-
-/// A classic PDF of `objects` (numbers 1..); object 1 is the catalog. `trailer` adds entries to
-/// the trailer.
-fn classic_pdf(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
-    let mut f = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objects.iter().enumerate() {
-        offsets.push(f.len());
-        f.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        f.extend_from_slice(o);
-        f.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = f.len();
-    f.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
-    for o in offsets {
-        f.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    f.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
-    f
 }
 
 /// A zlib stream of `n` zero bytes, by hand: one fixed-Huffman block, a literal 0 and then
@@ -1105,4 +1083,43 @@ fn an_xref_stream_over_max_alloc_is_not_repaired() {
         Ok(ctx) => assert!(ctx.xref.table.contains_key(&5), "object 5 is lost"),
         Err(e) => assert!(matches!(e.root(), Error::Alloc { .. }), "{e}"),
     }
+}
+
+/// The names that the optimizer qualifies with the names of the forms around them (`a.b.c`) grow
+/// with the nesting, so they count against `max_alloc` too: 90 nested form XObjects with names of
+/// 64 KiB (6 MB) need no 500 MB.
+#[test]
+fn qualified_names_of_nested_forms_stay_within_max_alloc() {
+    let _serial = serial();
+    const FORMS: usize = 90;
+    let name = "n".repeat(64 << 10);
+    let resources = |i: usize| format!("/Resources << /XObject << /{name} {i} 0 R >> >>");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {} >>",
+            resources(4)
+        ),
+    ];
+    // No two forms have the same length, so none is compared with the others.
+    for i in 0..FORMS {
+        let inner = if i + 1 < FORMS {
+            resources(i + 5)
+        } else {
+            String::new()
+        };
+        objects.push(format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length {i} {inner} >>\n\
+             stream\n{}\nendstream",
+            " ".repeat(i)
+        ));
+    }
+    check(
+        "nested forms",
+        "read_validate_and_optimize",
+        op_read_validate_and_optimize,
+        &classic_pdf(&objects, ""),
+        128 << 20,
+    );
 }

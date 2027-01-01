@@ -3,6 +3,10 @@
 //! it fails with the recursion-depth error whatever `max_recursion_depth` says. A stack overflow aborts
 //! the process, which fails the test. Debug builds have larger frames, so they get 16 MiB.
 
+#[path = "common/pdf.rs"]
+mod common;
+
+use common::classic_pdf;
 use pdf::{Config, Limits, Sentinel, WriteEnv, api};
 use std::sync::atomic::AtomicBool;
 
@@ -27,32 +31,7 @@ fn chain_pdf(levels: usize) -> Vec<u8> {
         .into_bytes(),
     );
 
-    pdf_of(&objects)
-}
-
-/// A classic PDF of `objects` (numbers 1..); object 1 is the catalog.
-fn pdf_of(objects: &[Vec<u8>]) -> Vec<u8> {
-    let mut f = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objects.iter().enumerate() {
-        offsets.push(f.len());
-        f.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        f.extend_from_slice(o);
-        f.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = f.len();
-    f.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
-    for o in offsets {
-        f.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    f.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
-    f
+    classic_pdf(&objects, "")
 }
 
 /// Validates, optimizes and writes `data` on a thread with a small stack.
@@ -120,7 +99,7 @@ fn duplicate_font_graph_of_nested_direct_objects() {
         let (open, close) = ("<</a ".repeat(NESTING), ">>".repeat(NESTING));
         objects.push(format!("{open}{leaf}{close}").into_bytes());
     }
-    if let Err(e) = run(pdf_of(&objects)) {
+    if let Err(e) = run(classic_pdf(&objects, "")) {
         assert!(e.is(Sentinel::MaxRecursionDepth), "{e}");
     }
 }
@@ -153,7 +132,7 @@ fn a_3d_view_action_on_its_own_annotation_is_an_error() {
          /A << /S /GoTo3DView /TA 4 0 R /V 0 >> >>",
     ]
     .map(|o| o.as_bytes().to_vec());
-    assert!(validate(pdf_of(&objects), Limits::default()).is_err());
+    assert!(validate(classic_pdf(&objects, ""), Limits::default()).is_err());
 }
 
 /// One acyclic path through eight graphs that validation walks with a depth count of their own, with
@@ -233,7 +212,7 @@ fn nested_graphs_pdf(levels: [usize; 8]) -> Vec<u8> {
         "<< /FunctionType 2 /Domain [0 1] /N 1 >>".to_string()
     });
     let objects: Vec<_> = o.into_iter().map(String::into_bytes).collect();
-    pdf_of(&objects)
+    classic_pdf(&objects, "")
 }
 
 #[test]

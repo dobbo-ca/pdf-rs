@@ -2,25 +2,15 @@
 //! fields and annotations. It is linear: the bound is far above the time of a correct call and far
 //! below the one of a quadratic walk.
 
+#[path = "common/pdf.rs"]
+mod common;
+
+use common::classic_pdf;
 use pdf::{Config, api};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 const BOUND: Duration = Duration::from_secs(2);
-
-/// A classic PDF of `objects` (numbers 1..); object 1 is the catalog.
-fn pdf_of(objects: &[String]) -> Vec<u8> {
-    let mut f = "%PDF-1.7\n".to_string();
-    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for (i, o) in objects.iter().enumerate() {
-        xref += &format!("{:010} 00000 n \n", f.len());
-        f += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
-    }
-    let start = f.len();
-    let size = objects.len() + 1;
-    f += &format!("{xref}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n");
-    f.into_bytes()
-}
 
 /// A one-page PDF with `catalog` and `page` entries and the objects `rest` (numbers 4..).
 fn page_pdf(catalog: &str, page: &str, rest: &[String]) -> Vec<u8> {
@@ -30,7 +20,7 @@ fn page_pdf(catalog: &str, page: &str, rest: &[String]) -> Vec<u8> {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] {page} >>"),
     ];
     objects.extend_from_slice(rest);
-    pdf_of(&objects)
+    classic_pdf(&objects, "")
 }
 
 /// References to the objects `from..from + n`.
