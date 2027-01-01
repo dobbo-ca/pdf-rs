@@ -11,7 +11,7 @@
 //!
 //! A shared ledger (`api::read_with_mem`) holds two documents to the same bound.
 //!
-//! Everything runs in one `#[test]`, because the allocator counters are global and the test
+//! Every `#[test]` holds `SERIAL`, because the allocator counters are global and the test
 //! harness would otherwise run several tests at once.
 
 use pdf::crypto::{decrypt_key, validate_user_password};
@@ -23,6 +23,7 @@ use pdf::{Config, Error, Limits, Mem, WriteEnv, api};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Heap that is not charged to the ledger by design: the flate reader's window (256 KiB per
 /// `READER_BYTES`, src/filter/flate.rs), nested-crate scratch, the `Context` shell, `Vec` growth
@@ -33,6 +34,11 @@ const SLACK: u64 = 4 << 20;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 struct Counting;
 
@@ -606,8 +612,29 @@ fn shared_forms_pdf(forms: usize, pages: usize) -> Vec<u8> {
     classic_pdf(&objects, "")
 }
 
+/// A page with an unfiltered 8-bit gray image of `w` x `h` bytes, which the optimizer hashes.
+fn big_image_pdf(w: usize, h: usize) -> Vec<u8> {
+    let mut image = format!(
+        "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+        w * h
+    )
+    .into_bytes();
+    image.resize(image.len() + w * h, 0);
+    image.extend_from_slice(b"\nendstream");
+    classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /Im0 4 0 R >> >> >>".to_vec(),
+            image,
+        ],
+        "",
+    )
+}
+
 #[test]
 fn heap_peak_stays_within_max_alloc_plus_slack() {
+    let _serial = serial();
     let small = [
         "test.pdf",
         "testWithText.pdf",
@@ -746,6 +773,14 @@ fn heap_peak_stays_within_max_alloc_plus_slack() {
             max_alloc,
         );
     }
+    // The optimizer hashes the 20 MB of an image to find duplicates; the document fits the limit once.
+    check(
+        "big image",
+        "read_validate_and_optimize",
+        op_read_validate_and_optimize,
+        &big_image_pdf(5_000, 4_000),
+        24 << 20,
+    );
     // 8 pages that share an array of 100,000 annotation references (6.4 MB of parse estimate):
     // each page keeps a record and a slot of the cleaned array per entry, about 6 MB a page.
     check(
