@@ -172,7 +172,7 @@ changes nothing in the read, validate and optimize passes here.
 - **The form font cache.** Go's `CacheFormFonts` writes `FormFontObjects`, which the fill never
   reads: `ensureUTF8FormFont` reads the `FontObjects` of the optimization. So the optimization
   keeps only the Roboto object of `FontObjects` on the context, and `cache_form_fonts` is still
-  dropped.
+  dropped. It registers a font once, however many names refer to it, and takes the cancel flag.
 - **Appearance streams.** A stream over 16 MiB is an error (Go has no cap). An existing appearance
   is rewritten only if its filter is Flate or it has none; another filter is
   `Error::UnsupportedFilter` (Go encodes it).

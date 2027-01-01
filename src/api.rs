@@ -229,7 +229,8 @@ pub fn read_validate_and_optimize_with_mem(
     }
 
     // TODO in Go: move to form related commands.
-    crate::optimize::cache_form_fonts(&mut ctx).map_err(|e| e.context("cache form fonts"))?;
+    crate::optimize::cache_form_fonts(&mut ctx, cancel)
+        .map_err(|e| e.context("cache form fonts"))?;
     Ok(ctx)
 }
 

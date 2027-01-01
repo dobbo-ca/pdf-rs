@@ -738,7 +738,7 @@ fn a_form_font_without_a_name_names_the_object() {
         obj(&[("Type", name("Font")), ("Subtype", name("Type1"))]),
     );
     ctx.xref.form = Some(dict(&[("DR", obj(&[("Font", obj(&[("F1", rf(10))]))]))]));
-    let err = cache_form_fonts(&mut ctx).unwrap_err();
+    let err = cache_form_fonts(&mut ctx, &cancel()).unwrap_err();
     assert!(
         err.to_string()
             .contains("form font obj#10: parse font name"),
@@ -776,7 +776,7 @@ fn the_fonts_of_the_form_are_registered() {
         )]),
     )]));
     let mut o = OptimizationContext::new();
-    cache_form_fonts_in(&mut ctx.xref, &mut o).unwrap();
+    cache_form_fonts_in(&mut ctx.xref, &mut o, &cancel()).unwrap();
     assert_eq!(o.fonts[b"Helvetica".as_slice()], [10]);
     assert_eq!(o.form_font_objects.len(), 2);
     assert_eq!(
@@ -792,9 +792,33 @@ fn the_fonts_of_the_form_are_registered() {
     assert_eq!(o.form_font_objects[&11].encoding_name, b"Built-in");
 
     // The public call does the same for a document, and a document without a form is fine.
-    cache_form_fonts(&mut ctx).unwrap();
+    cache_form_fonts(&mut ctx, &cancel()).unwrap();
     ctx.xref.form = None;
-    cache_form_fonts(&mut ctx).unwrap();
+    cache_form_fonts(&mut ctx, &cancel()).unwrap();
+}
+
+/// The work of a font (a copy of its dictionary) is done once, not once per name, and the cancel
+/// flag stops the pass.
+#[test]
+fn a_form_font_with_many_names_is_registered_once() {
+    let mut ctx = doc();
+    put(
+        &mut ctx,
+        10,
+        obj(&[
+            ("Type", name("Font")),
+            ("Subtype", name("Type1")),
+            ("BaseFont", name("Helvetica")),
+        ]),
+    );
+    let names = obj(&[("F1", rf(10)), ("F2", rf(10)), ("F3", rf(10))]);
+    ctx.xref.form = Some(dict(&[("DR", obj(&[("Font", names)]))]));
+    let mut o = OptimizationContext::new();
+    cache_form_fonts_in(&mut ctx.xref, &mut o, &cancel()).unwrap();
+    assert_eq!(o.fonts[b"Helvetica".as_slice()], [10]);
+
+    let cancelled = cache_form_fonts(&mut ctx, &AtomicBool::new(true));
+    assert_eq!(cancelled, Err(Error::Cancelled));
 }
 
 #[test]

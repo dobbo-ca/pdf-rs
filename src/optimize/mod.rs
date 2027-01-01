@@ -53,8 +53,8 @@
 //!   caller's entries and the caller none of the callee's, as the slice does, in O(log n).
 //! * The message of `corrupt "Kids" entry` has no dump of the dictionary.
 //! * Cancellation: Go checks its context where `contextutil.Check` is; the same places check
-//!   the cancel flag here. `CacheFormFonts` and `OptimizeContext` have no way to be
-//!   interrupted in Go either, but `optimize_xref_table` and the API call take the flag.
+//!   the cancel flag here, and so does `CacheFormFonts` per name, which has no way to be
+//!   interrupted in Go. A font that several names refer to is registered once, for the first.
 //! * Every map of Go that is ranged over is visited in sorted order (docs/design.md section
 //!   10).
 //! * The registries of the [`OptimizationContext`] are charged to the ledger as they grow
@@ -409,14 +409,19 @@ fn new_font_object(
 /// `CacheFormFonts`: caches the fonts of the default resources of the interactive form.
 ///
 /// # Errors
-/// The errors of the form font resources, with the context `form font resources`; for a font,
-/// the errors of the dereference or of the font name, with the context `form font obj#N`.
-pub fn cache_form_fonts(ctx: &mut Context) -> Result<(), Error> {
-    cache_form_fonts_in(&mut ctx.xref, &mut OptimizationContext::new())
+/// [`Error::Cancelled`]; the errors of the form font resources, with the context `form font
+/// resources`; for a font, the errors of the dereference or of the font name, with the context
+/// `form font obj#N`.
+pub fn cache_form_fonts(ctx: &mut Context, cancel: &AtomicBool) -> Result<(), Error> {
+    cache_form_fonts_in(&mut ctx.xref, &mut OptimizationContext::new(), cancel)
 }
 
 /// `CacheFormFonts` with the optimization context given.
-fn cache_form_fonts_in(xref: &mut XRefTable, o: &mut OptimizationContext) -> Result<(), Error> {
+fn cache_form_fonts_in(
+    xref: &mut XRefTable,
+    o: &mut OptimizationContext,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
     let d = font_name::form_font_res_dict(xref)
         .map_err(|e| e.context("form font resources"))?
         .unwrap_or_default();
@@ -426,10 +431,15 @@ fn cache_form_fonts_in(xref: &mut XRefTable, o: &mut OptimizationContext) -> Res
 
     // Iterate over the font resource dictionary.
     for (r_name, v) in d.iter() {
+        check(cancel)?;
         let Object::Ref(ir) = v else {
             continue;
         };
         let obj_nr = ir.num;
+        // Many names can refer to one font.
+        if o.form_font_objects.contains_key(&obj_nr) {
+            continue;
+        }
 
         let font_dict = match xref.dereference_font_dict(*ir) {
             Ok(Some(fd)) => fd.clone(),
