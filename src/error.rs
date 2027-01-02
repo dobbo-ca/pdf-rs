@@ -332,7 +332,9 @@ impl Error {
                 deflate::Error::AllocLimit => "limit/alloc",
                 deflate::Error::OutOfMemory => "oom",
                 deflate::Error::Cancelled => "cancelled",
-                deflate::Error::InvalidArgument => "flate/invalid-argument",
+                deflate::Error::InvalidArgument | deflate::Error::InvalidLevel => {
+                    "flate/invalid-argument"
+                }
             },
             Error::UnexpectedEof => "unexpected-eof",
             Error::Lzw => "lzw/invalid-code",

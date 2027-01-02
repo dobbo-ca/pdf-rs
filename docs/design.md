@@ -128,8 +128,8 @@ tests/parity/{go/{upstream,patches,oracle},diff.sh,bench.sh}  tests/data/  tests
 
 Dependencies:
 
-- `deflate` (git, rev `211232f521f4378efd74f224df2fc05213cec94a`). It only decodes; the encoder is in-crate (section 11).
-- `jpeg` (git, rev `2780b97886555de71628aa3a754e7cc59e4bf78f`), for the decoded image types and the test encoder (section 11).
+- `deflate` (git, rev `f18e5ab07997522a8e77b7e275de79e57e76f77a`). It only decodes; the encoder is in-crate (section 11).
+- `jpeg` (git, rev `5744acea0b986580d1f6b8306e11cdc1161abe05`), for the decoded image types and the test encoder (section 11).
 
 There are no other dependencies.
 
